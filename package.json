@@ -1,0 +1,15 @@
+{
+  "name": "bracket",
+  "private": true,
+  "license": "MIT",
+  "description": "Bracket – trading terminal for Lighter with risk sizing (the browser extension is in extension/, the order-flow collector in server/)",
+  "scripts": {
+    "test": "node tests/calc.test.js && node tests/rr.test.cjs && node tests/options.test.cjs && node tests/flow.test.cjs && node tests/mac-shim.test.cjs && node tests/mac-engine.test.cjs && node tests/app.test.cjs && node tests/depth.test.cjs",
+    "package": "sh tools/package.sh",
+    "mac": "sh mac/build.sh",
+    "web": "sh web/build.sh"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.56.0"
+  }
+}

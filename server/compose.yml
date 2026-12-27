@@ -1,0 +1,15 @@
+# Lighter order-flow collector for Bracket. Listens on this machine only: put HTTPS in front, e.g. `tailscale serve --bg --https=10459 http://127.0.0.1:8240`.
+services:
+  lighter-flow:
+    build: .
+    image: lighter-flow:local
+    container_name: lighter-flow
+    restart: unless-stopped
+    environment:
+      - TOP=12          # the 12 busiest Lighter perps + BTC, ETH, SOL (or set MARKETS=BTC,ETH,...)
+    volumes:
+      - ./data:/data    # Parquet, one folder / file per kind and day (on the data disk)
+    ports:
+      - 127.0.0.1:8240:8240
+    stop_grace_period: 30s  # time to write the last minutes before stopping
+    mem_limit: 1g

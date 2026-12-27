@@ -1,0 +1,169 @@
+# Bracket
+
+A free trading terminal for [Lighter](https://app.lighter.xyz) perpetuals. You drag ENTRY and SL on the chart, Bracket works out the position size from the risk you allow, and the order goes out with its stop loss and take profit attached. Order flow, drawing tools and trade statistics are in the same window.
+
+It runs as a browser extension, a Mac app, or a web app for your phone. No Bracket account, no subscription, no telemetry.
+
+![The terminal: BTC chart with volume profile, liquidations, open interest and cumulative delta, the watchlist and the Trade panel](docs/terminal.png)
+
+*The screenshots use real market data. The account and its trades are made up.*
+
+> **Trading perpetuals can lose you all your money.** Bracket is a hobby project under the MIT license, with no warranty. It is not financial advice and it is not affiliated with Lighter. Read the code, start with a tiny size, and check every order on Lighter itself.
+
+## What it does
+
+**Orders by risk**
+- ENTRY, SL and TP lines you drag on the chart, or set with keys at the cursor.
+- Size comes from risk per trade (% of balance), fees included and capped by your margin.
+- Take profit as a multiple of the risk (2R, 3R…).
+- Simulated capital: plan on any balance while orders stay off.
+
+**Charts**
+- Every Lighter market (crypto, stocks, indices, metals), one to four charts at once with synced symbol, interval, crosshair or time.
+- Candles, hollow candles, bars, line, area, Heikin Ashi, footprint, depth heatmap.
+- EMA, SMA, VWAP, Bollinger Bands, RSI, MACD, ATR, volume, open interest.
+- Trend lines, rays, levels, Fibonacci, rectangles, brush, text, long / short positions, measure. Drawings are saved per symbol.
+
+**Order flow**
+- Footprint with imbalances, maximum level, filters and several colour schemes.
+- Volume profile with POC, value area and naked POCs.
+- Cumulative delta, delta divergence, absorption, liquidations.
+- Live depth heatmap of the order book, order book panel, time & sales.
+
+![Footprint chart: volume sold and bought at each price, with delta under every candle](docs/footprint.png)
+
+**Discipline**
+- Maximum trades per day, maximum daily loss, a cooldown after each close, a pause after a losing streak.
+- A lock on open trades: no adding, the trade ends at its SL or TP.
+- Stop loss to break-even at a chosen R.
+
+**History**
+- Net PnL, win rate, profit factor, drawdown, and results by date, hour, weekday and time held.
+
+![Trade statistics](docs/history.png)
+
+## Which version to use
+
+| | Browser extension | Mac app | Phone web app |
+|---|---|---|---|
+| Runs on | Chrome, Brave, Vivaldi, Edge | macOS 13+, Apple silicon | any phone, needs your own server |
+| Orders go through | your logged-in Lighter tab | a Lighter API key | a Lighter API key |
+| Key is stored | no key needed | macOS Keychain | on your server, encrypted with a secret only your phone holds |
+| Set leverage, close a position, cancel orders | on Lighter | ✓ | ✓ |
+| Stop to break-even | – | ✓, while the app is open | ✓, while the app is open |
+| Daily loss and losing streak rules | – | ✓ | ✓ |
+| Simulated capital | – | ✓ | ✓ |
+
+The extension is the quickest to try.
+
+## Install
+
+Get the code first: **Code → Download ZIP** and unpack it, or `git clone` this repository.
+
+### Browser extension
+
+1. Open `chrome://extensions` (`brave://`, `vivaldi://` or `edge://extensions`).
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and pick the `extension/` folder.
+4. Open [app.lighter.xyz](https://app.lighter.xyz), log in and keep a market page open.
+5. Click the Bracket icon in the toolbar, then **Open Bracket app**.
+
+Charts work without logging in. Orders need the Lighter tab open.
+
+### Mac app
+
+You need Xcode's command line tools (`xcode-select --install`) and Node.js.
+
+```sh
+npm run mac     # makes dist/Bracket.app and dist/Bracket.dmg
+```
+
+Open the DMG and drag Bracket to Applications. Create an API key on Lighter (Tools → API keys) and enter it in **Bracket → Lighter API Key…** (⌘K). The app asks for Touch ID or your password at every start. After a rebuild macOS asks once for your password before the new build can read the Keychain.
+
+### Phone web app
+
+You need an x86-64 machine with Docker, and HTTPS in front of it. [Tailscale](https://tailscale.com) is the easy way, and it keeps the app off the public internet.
+
+```sh
+sh web/build.sh                      # makes dist/web, copy it to your server
+cd dist/web                          # on the server
+mkdir -p data && sudo chown 10001 data
+docker compose up -d --build
+tailscale serve --bg --https=10460 http://127.0.0.1:8250
+```
+
+Open the address on your phone, choose **Add to Home Screen**, and tap the note in the Trade panel to add your API key. Give each device its own API key index, because Lighter numbers the orders of each key separately.
+
+**Never expose this server to the internet.** It can place orders.
+
+### Order-flow history (optional)
+
+Without a server, order flow starts when you open the chart. The collector in `server/` records Lighter's public feed all the time, so the footprint, volume profile, liquidations and open interest also cover the past.
+
+```sh
+cd server
+docker compose up -d --build
+tailscale serve --bg --https=10459 http://127.0.0.1:8240
+```
+
+Then put its address in `flowUrl` in `extension/defaults.js` and reload the extension (or rebuild the app). The phone web app only connects to `*.ts.net` addresses; for another domain, change `connect-src` in `web/serve.py`.
+
+By default it records the 12 busiest markets plus BTC, ETH and SOL. Set `MARKETS` or `TOP` in `server/compose.yml` to change that.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `S` | Stop loss at the cursor |
+| `L` or `E` | Limit order, ENTRY at the cursor |
+| `M` | Market order |
+| any other letter, `⌘K` | Symbol search |
+| `1`–`9` | Change the interval |
+| `/` | Indicators |
+| `⌥T` `⌥H` `⌥J` `⌥V` `⌥F` | Trend line, horizontal line, horizontal ray, vertical line, Fibonacci |
+| `?` | All shortcuts |
+
+`S`, `L`, `E` and `M` only set up the order. Nothing is sent until you press **Open Long** or **Open Short**.
+
+## Your data and keys
+
+- Bracket talks to Lighter's public API, and to your own servers if you run them. Nothing else.
+- Settings, layout and drawings stay in your browser or on your Mac. Chrome may sync the extension's settings through your browser profile.
+- The API key is used to open and close positions, cancel orders, move a stop and set leverage. Bracket's code never calls Lighter's withdraw or transfer functions.
+- Lighter is not available everywhere. Whether you may use it where you live is up to you to check.
+
+## Phone
+
+<img src="docs/phone.png" alt="Bracket on a phone: chart on top, Trade panel below" width="300">
+
+## Development
+
+There is no framework and no build step for the extension: edit a file in `extension/` and reload it.
+
+| Path | What |
+|---|---|
+| `extension/app.*`, `pane.js` | The terminal and one chart |
+| `extension/orderflow.js`, `depth.js`, `indicators.js`, `drawings.js`, `stats.js` | Order flow, depth heatmap, indicators, drawings, trade statistics |
+| `extension/lighter.js` | Lighter's public API and WebSocket |
+| `extension/calc.js` | Sizing, fees, trade history: pure functions |
+| `extension/rr-*.js`, `site-lighter.js`, `bridge.js` | What runs on Lighter's own page |
+| `mac/` | Swift shell, order engine and Lighter's signing library |
+| `web/` | The phone web app and its server |
+| `server/` | The order-flow collector |
+
+```sh
+npm install
+npm test
+```
+
+The tests drive Brave or Vivaldi on a Mac. Set `BRACKET_CHROME` to the path of another Chromium browser if you have neither. No test sends a real order.
+
+Bug reports and pull requests are welcome.
+
+## License
+
+[MIT](LICENSE). Bracket includes:
+
+- [TradingView Lightweight Charts™](https://github.com/tradingview/lightweight-charts), Apache 2.0. Charts by [TradingView](https://www.tradingview.com/).
+- Interface icons from [Streamline](https://www.streamlinehq.com/) Flex, CC BY 4.0, some redrawn or added.
+- Lighter's signing library from [lighter-python](https://github.com/elliottech/lighter-python), Apache 2.0 (`mac/vendor/`).

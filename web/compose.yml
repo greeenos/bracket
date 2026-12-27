@@ -1,0 +1,16 @@
+# Bracket as a web app for the phone. Listens on this machine only: put HTTPS in front, e.g. `tailscale serve --bg --https=10460 http://127.0.0.1:8250`.
+services:
+  bracket-web:
+    build: .
+    image: bracket-web:local
+    container_name: bracket-web
+    restart: unless-stopped
+    volumes:
+      - ./data:/data    # key.json: the Lighter API key, encrypted with the phone's secret
+    ports:
+      - 127.0.0.1:8250:8250
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m

@@ -1,0 +1,4 @@
+pyarrow==22.*
+websockets==15.*
+aiohttp==3.*
+numpy==2.*
