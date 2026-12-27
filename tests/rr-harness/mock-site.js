@@ -1,8 +1,8 @@
-// Stand-in for site-lighter.js: a fixed contract, an order form in the harness page and positions / history / TP-SL
+// Stand-in for site-lighter.js: a fixed contract, an order form in the harness page and positions / TP-SL
 // that the test sets through window.__state. Request kinds follow the real adapters: /open, /close, /tpsl.
 (() => {
   const $ = (s) => document.querySelector(s);
-  const st = (window.__state ||= { positions: [], hist: null, stop: null, mode: 'limit', bal: 1000, last: 100, setStops: [] });
+  const st = (window.__state ||= { positions: [], stop: null, mode: 'limit', bal: 1000, last: 100, setStops: [] });
   globalThis.RR_SITE = {
     name: 'Lighter',
     OPEN_BTNS: '[data-testid="open-long"],[data-testid="open-short"]',
@@ -18,8 +18,6 @@
     header() {},
     watches: () => false,
     response() {},
-    history: () => st.hist,
-    pullHistory: () => null,
     stops: () => [],
     stop: () => st.stop,
     async setStops(xFetch, o, a) { st.setStops.push({ id: o.id, ...a }); return { ok: true, msg: '' }; },

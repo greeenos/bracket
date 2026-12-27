@@ -304,7 +304,7 @@ function makePane(st, host) {
   async function load(span) {
     const g = ++gen, sec = LX.RES[st.res][1];
     offs.forEach((x) => x()); offs = [];
-    flow.reset(sec, st.sym); bars = []; ha = []; hover = null; noMore = false; main.setData([]); calcInds(); legend();
+    flow.reset(sec, st.sym); bars = []; ha = []; hover = null; noMore = false; moreAt = 0; moreWait = 0; main.setData([]); calcInds(); legend();
     for (const c of [under, over]) c.getContext('2d').clearRect(0, 0, c.width, c.height); // the last market's layers off at once
     msg.textContent = `Loading ${st.sym}…`; msg.hidden = false;
     try {
@@ -313,7 +313,7 @@ function makePane(st, host) {
       early?.catch(() => {});
       await marketsReady;
       m = markets[st.sym];
-      if (!m) throw Error(`${st.sym} isn't a Lighter market`);
+      if (!m) throw Error(marketsOk ? `${st.sym} isn't a Lighter market` : 'Lighter unreachable');
       const b = await (early && st.mid[1] === m.id ? early : LX.candles(m.id, st.res, n));
       st.mid = [st.sym, m.id];
       if (g !== gen) return;
@@ -328,7 +328,12 @@ function makePane(st, host) {
       legend(); w.trade(); w.positions(); depthSync();
       offs.push(LX.trades(m.id, (list, hist) => { if (g === gen) onTrades(list, hist); }));
       flowFrom = 0; backfill(g);
-    } catch (e) { if (g === gen) { msg.textContent = `${e.message || e}`; msg.hidden = false; } }
+    } catch (e) {
+      if (g !== gen) return;
+      const gone = marketsOk && !markets[st.sym]; // no such market: asking again won't help
+      msg.textContent = `${e.message || e}${gone ? '' : ', trying again…'}`; msg.hidden = false;
+      if (!gone) setTimeout(() => { if (g === gen) load(span); }, 5000);
+    }
   }
   // What the collector on the server has for the layers on this chart (fp, liq for the markets it collects; open
   // interest for its strip): of the last 240 candles when the chart opens, then of
@@ -390,15 +395,16 @@ function makePane(st, host) {
   }
   const sync = setInterval(syncBars, 60e3);
   // Older history when scrolled to the left edge: one request at a time, until Lighter has nothing older.
-  let moreBusy = false, noMore = false;
+  let moreBusy = false, noMore = false, moreAt = 0, moreWait = 0; // after a failed request: not before moreAt, each wait twice as long (5 s … 1 min)
   async function more() {
     const r = ch.timeScale().getVisibleLogicalRange();
-    if (!r || r.from > 10 || !m || !bars.length || moreBusy || noMore) return;
+    if (!r || r.from > 10 || !m || !bars.length || moreBusy || noMore || Date.now() < moreAt) return;
     moreBusy = true;
     const g = gen;
     try {
       const older = (await LX.candles(m.id, st.res, 500, bars[0][0] * 1000 - 1)).filter((x) => x[0] < bars[0][0]);
       if (g !== gen) return;
+      moreWait = 0;
       if (!older.length) { noMore = true; return; }
       // The same candles stay under the cursor: shift the logical range by what was added in front.
       // (A range in time would be cut to the candles in view and stretch them over the empty space.)
@@ -406,8 +412,8 @@ function makePane(st, host) {
       bars = [...older, ...bars]; setMain(); calcInds();
       if (view) ch.timeScale().setVisibleLogicalRange({ from: view.from + older.length, to: view.to + older.length });
       if (flowFrom && flow.fp.size < 1500) backfill(g, older[0][0], flowFrom); // older order flow, unless the layers are full (1500 candles): it would be trimmed at once
-    } catch {} finally { moreBusy = false; }
-    setTimeout(more, 300); // still at the edge (a fast scroll): keep going
+    } catch { if (g === gen) { moreWait = Math.min(60e3, moreWait * 2 || 5000); moreAt = Date.now() + moreWait; } } finally { moreBusy = false; }
+    setTimeout(more, moreWait || 300); // still at the edge (a fast scroll): keep going
   }
   ch.timeScale().subscribeVisibleLogicalRangeChange(more);
   ch.timeScale().subscribeVisibleTimeRangeChange((r) => { if (w.hot) syncCharts(w, 'time', r); }); // scrolled or zoomed here: the layout follows

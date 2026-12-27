@@ -48,12 +48,6 @@ addEventListener('message', ({ source, data }) => {
   }
   if (data?.rr === 'app') return void (alive() && chrome.runtime.sendMessage('openApp')); // the Bracket app button on the page
   if (data?.rr === 'notify') return void (alive() && chrome.runtime.sendMessage({ notify: { title: data.title, message: data.message } }));
-  // Closed positions from the exchange's Position History -> the journal (stats + CSV in the app), newest 5000 kept.
-  if (data?.rr === 'closed' && Array.isArray(data.list)) return void (alive() && chrome.storage.local.get({ journal: {} }, ({ journal }) => {
-    for (const x of data.list) journal[`${data.site}:${x.id}`] = { ...x, site: data.site };
-    const keep = Object.entries(journal).sort((a, b) => (b[1].closedAt || 0) - (a[1].closedAt || 0)).slice(0, 5000);
-    chrome.storage.local.set({ journal: Object.fromEntries(keep) });
-  }));
   if (data?.rr !== 'risk' || !(data.value > 0)) return;
   clearTimeout(riskTimer);
   riskTimer = setTimeout(() => alive() && chrome.storage.local.get({ closed: 0, lockUntil: 0 }, ({ closed, lockUntil }) =>
@@ -68,8 +62,8 @@ let lastGuard, lastMax, lastMaxAt = 0;
 const guardNow = () => { try { return JSON.parse(localStorage.rrGuard || '{}'); } catch { return {}; } };
 timer = setInterval(() => {
   if (!alive()) return;
-  let v; try { v = JSON.parse(localStorage.rrGuardView || 'null'); } catch {} // what the guard really uses (history + live)
-  const g = guardNow(), guard = v ? { day: v.day, trades: v.trades, until: v.until, src: v.src, lossHit: !!v.lossHit } : { day: g.day, trades: g.trades || 0, until: g.until || 0 },
+  let v; try { v = JSON.parse(localStorage.rrGuardView || 'null'); } catch {} // what the guard uses
+  const g = guardNow(), guard = v ? { day: v.day, trades: v.trades, until: v.until } : { day: g.day, trades: g.trades || 0, until: g.until || 0 },
     key = JSON.stringify(guard);
   if (key !== lastGuard) chrome.storage.local.set({ guard }, () => { lastGuard = key; });
   const maxRisk = parseFloat(html.dataset.rrMax) || null, now = Date.now();

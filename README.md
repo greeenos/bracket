@@ -16,6 +16,7 @@ It runs as a browser extension, a Mac app, or a web app for your phone. No Brack
 - ENTRY, SL and TP lines you drag on the chart, or set with keys at the cursor.
 - Size comes from risk per trade (% of balance), fees included and capped by your margin.
 - Take profit as a multiple of the risk (2R, 3R…).
+- Market orders are sized from where the live order book would fill them, and wait when the price feed is down (Mac and phone app).
 - Simulated capital: plan on any balance while orders stay off.
 
 **Charts**
@@ -34,7 +35,7 @@ It runs as a browser extension, a Mac app, or a web app for your phone. No Brack
 
 **Discipline**
 - Maximum trades per day, maximum daily loss, a cooldown after each close, a pause after a losing streak.
-- A lock on open trades: no adding, the trade ends at its SL or TP.
+- A lock on open trades: no adding, the trade ends at its SL or TP. In the Mac and phone app an order waiting in the book counts too.
 - Stop loss to break-even at a chosen R.
 
 **History**
@@ -106,7 +107,7 @@ docker compose up -d --build
 tailscale serve --bg --https=10459 http://127.0.0.1:8240
 ```
 
-Then put its address in `flowUrl` in `extension/defaults.js` and reload the extension (or rebuild the app). The phone web app only connects to `*.ts.net` addresses; for another domain, change `connect-src` in `web/serve.py`.
+Then put its address in **Settings → Chart → Collector address** and reload the chart. The phone web app only connects to `*.ts.net` addresses; for another domain, change `connect-src` in `web/serve.py`.
 
 By default it records the 12 busiest markets plus BTC, ETH and SOL. Set `MARKETS` or `TOP` in `server/compose.yml` to change that.
 
@@ -124,6 +125,11 @@ By default it records the 12 busiest markets plus BTC, ETH and SOL. Set `MARKETS
 | `?` | All shortcuts |
 
 `S`, `L`, `E` and `M` only set up the order. Nothing is sent until you press **Open Long** or **Open Short**.
+
+## Know the limits
+
+- A stop loss is a limit order up to 1 % past its trigger, because Lighter refuses one too far from it. If the price jumps over that, the position stays open. The Mac and phone app say so, while they are open.
+- Lighter's servers hold your SL and TP. Break-even, daily loss and losing streak only work while the app is open.
 
 ## Your data and keys
 
@@ -156,7 +162,7 @@ npm install
 npm test
 ```
 
-The tests drive Brave or Vivaldi on a Mac. Set `BRACKET_CHROME` to the path of another Chromium browser if you have neither. No test sends a real order.
+The tests drive Brave or Vivaldi on a Mac. Set `BRACKET_CHROME` to the path of another Chromium browser if you have neither. No test sends a real order. GitHub runs them on every push (`.github/workflows/test.yml`).
 
 Bug reports and pull requests are welcome.
 

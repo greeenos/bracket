@@ -13,8 +13,6 @@
       const s = R.block ? { block: R.block, position: R.beVisual } : { ...pub, warns, status, hold: R.hold, trade };
       s.site ||= S.name;
       s.wallet = S.wallet?.() || undefined;
-      s.closedToday = R.closedToday;
-      s.dayRisk = R.dayRisk;
       if (!Array.isArray(s.positions)) s.positions = R.positions.map((p) => ({ ...p, upnl: null }));
       const j = JSON.stringify(s);
       if (j !== lastPub) { lastPub = j; postMessage({ rr: 'state', ...s }, location.origin); }

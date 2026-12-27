@@ -27,7 +27,8 @@ const newInd = (type) => ({ id: uid(), type, color: PALETTE[0], ...(IND.DEFS[typ
 // opened or closed (open interest). The rest is in Indicators, off.
 const PHONE = matchMedia('(max-width:700px)').matches; // starts with the chart, a shut legend and the Trade panel only
 const paneSt = (sym, res, full) => ({ id: uid(), sym, res, type: 'candles', lgShut: PHONE, inds: (full ? ['vol', 'vp', 'liq', 'absorb', 'sig', 'oi', 'cvd'] : ['vol', 'liq']).map(newInd) });
-const DEFAULT = (old) => ({ v: 4, layout: '1', split: { x: 0.6, y: 0.55 }, panes: [paneSt('BTC', '1', true)], side: { open: PHONE ? ['trade'] : ['watch', 'trade'], w: 320 },
+const DEFAULT = (old) => ({ v: 4, layout: '1', split: { x: 0.6, y: 0.55 }, panes: [{ ...paneSt('BTC', '1', true), mid: ['BTC', 1] }], // mid: Lighter's id for BTC, checked once the list is in
+  side: { open: PHONE ? ['trade'] : ['watch', 'trade'], w: 320 },
   bottom: { open: !PHONE, h: 190, tab: 'positions' }, watch: null, tapeMin: 0, addr: old?.addr || '', slPct: old?.slPct || 0.5 });
 let saveT;
 const save = () => { clearTimeout(saveT); saveT = setTimeout(() => chrome.storage.local.set({ bxTerminal: state }), 300); };
@@ -276,7 +277,12 @@ function paintSymbols() {
 $('#symQ').oninput = () => { symCur = 0; paintSymbols(); };
 $('#symQ').onkeydown = (e) => {
   const rows = symRows();
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); symCur = Math.max(0, Math.min(rows.length - 1, symCur + (e.key === 'ArrowDown' ? 1 : -1))); paintSymbols(); $('#symList .cur')?.scrollIntoView({ block: 'nearest' }); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    symCur = Math.max(0, Math.min(rows.length - 1, symCur + (e.key === 'ArrowDown' ? 1 : -1)));
+    paintSymbols();
+    $('#symList .cur')?.scrollIntoView({ block: 'nearest' });
+  }
   // preventDefault: closing hands the focus back to the button that opened the search, and the same Enter would press it again
   if (e.key === 'Enter') { e.preventDefault(); if (rows[symCur]) { $('#symDlg').close(); symPick?.(rows[symCur].symbol); } }
 };
@@ -311,7 +317,9 @@ $('#indList').onclick = (e) => {
 $('#indFav').onclick = (e) => {
   const fav = (state.favInd || []).filter((t) => IND.DEFS[t]);
   menu(e.currentTarget, fav.length ? '<h4>Favorite indicators</h4>' + fav.map((t) => `<button type="button" data-type="${t}">${esc(IND.DEFS[t].name)}</button>`).join('')
-    : '<p class="mhint">Star an indicator in the Indicators dialog to have it here.</p>', (m) => { m.onclick = (ev) => { const t = ev.target.closest('[data-type]')?.dataset.type; if (t) { active.addInd(t); m.remove(); } }; });
+    : '<p class="mhint">Star an indicator in the Indicators dialog to have it here.</p>', (m) => {
+      m.onclick = (ev) => { const t = ev.target.closest('[data-type]')?.dataset.type; if (t) { active.addInd(t); m.remove(); } };
+    });
 };
 // Indicator settings, as TradingView has them: Inputs, Style and Visibility in one dialog. A change shows on the chart at
 // once; Ok keeps it, Cancel (Esc, the cross) puts back what was there, Defaults returns the indicator to how it is added.
@@ -625,7 +633,11 @@ function bookPanel(p) {
     if (s === sym) return;
     sym = s; off?.(); off = null; bk = null; paint();
     $('[data-k=sub]', p.el).textContent = s || '';
-    marketsReady.then(() => { if (sym !== s || !markets[s] || off) return; off = LX.book(markets[s].id, (b) => { bk = b; if (!queued) { queued = true; setTimeout(paint, 250); } }); });
+    marketsReady.then(() => {
+      if (sym !== s || off) return;
+      if (!markets[s]) { sym = null; return; }
+      off = LX.book(markets[s].id, (b) => { bk = b; if (!queued) { queued = true; setTimeout(paint, 250); } });
+    });
   };
   p.destroy = () => off?.();
 }
@@ -645,7 +657,14 @@ function tapePanel(p) {
     const out = [];
     for (const t of list) {
       const o = out.at(-1);
-      if (o && o.t === t.t && o.buy === t.buy && o.liq === t.liq) { o.price = (o.price * o.size + t.price * t.size) / (o.size + t.size); o.size += t.size; o.usd += t.usd; o.n++; o.lo = Math.min(o.lo, t.price); o.hi = Math.max(o.hi, t.price); }
+      if (o && o.t === t.t && o.buy === t.buy && o.liq === t.liq) {
+        o.price = (o.price * o.size + t.price * t.size) / (o.size + t.size);
+        o.size += t.size;
+        o.usd += t.usd;
+        o.n++;
+        o.lo = Math.min(o.lo, t.price);
+        o.hi = Math.max(o.hi, t.price);
+      }
       else out.push({ ...t, n: 1, lo: t.price, hi: t.price });
     }
     return out;
@@ -667,7 +686,7 @@ function tapePanel(p) {
     if (s === sym) return;
     sym = s; off?.(); off = null; rows = []; seen = new Set(); paint();
     $('[data-k=sub]', p.el).textContent = s || '';
-    marketsReady.then(() => { if (sym !== s || !markets[s] || off) return; off = LX.trades(markets[s].id, (list) => {
+    marketsReady.then(() => { if (sym !== s || off) return; if (!markets[s]) { sym = null; return; } off = LX.trades(markets[s].id, (list) => {
       for (const t of list) if (!seen.has(t.id)) { seen.add(t.id); rows.unshift(t); }
       if (seen.size > 5000) seen = new Set(rows.map((t) => t.id)); // the ids of the rows kept are enough to drop repeats
       rows.sort((a, b) => b.t - a.t); rows.length = Math.min(rows.length, 400);
@@ -725,7 +744,10 @@ async function pollDone() {
   } catch {} // asked again in 15 s
   doneBusy = false;
 }
-const held = (ms) => { const m = Math.round(ms / 60e3); return m < 1 ? '<1m' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor(m % 1440 / 60)}h`; };
+const held = (ms) => {
+  const m = Math.round(ms / 60e3);
+  return m < 1 ? '<1m' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor(m % 1440 / 60)}h`;
+};
 function paintBottom() {
   const ps = account?.positions || [], sum = ps.reduce((a, p) => a + p.upnl, 0), eq = account?.equity;
   $('#posN').textContent = ps.length ? ps.length : '';
@@ -847,7 +869,13 @@ function onTabEvent(m) {
 function modal(m) {
   let d = $('#tmodal');
   if (!m.text) return void d?.remove();
-  if (!d) { d = document.createElement('dialog'); d.id = 'tmodal'; d.innerHTML = '<header><h2>Lighter asks</h2></header><div class="body"><pre></pre><div class="btns"></div></div>'; document.body.append(d); d.showModal(); }
+  if (!d) {
+    d = document.createElement('dialog');
+    d.id = 'tmodal';
+    d.innerHTML = '<header><h2>Lighter asks</h2></header><div class="body"><pre></pre><div class="btns"></div></div>';
+    document.body.append(d);
+    d.showModal();
+  }
   $('pre', d).textContent = m.text;
   const html = m.buttons.map((b, i) => `<button type="button" class="btn" data-i="${i}">${esc(b)}</button>`).join('');
   if ($('.btns', d).innerHTML !== html) $('.btns', d).innerHTML = html;
@@ -968,12 +996,18 @@ addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------- start
 let marketsOk = false, statsDirty = false;
 function loadMarkets() {
-  marketsReady = LX.markets().then((m) => {
-    markets = m; marketsOk = true;
+  const fresh = LX.markets().then((m) => {
+    // In place: the charts hold on to their market's object.
+    for (const k in markets) if (!m[k]) delete markets[k];
+    for (const k in m) markets[k] = Object.assign(markets[k] || {}, m[k]);
+    marketsOk = true;
+    // Kept for the next start without its prices: an old price must never look like the current one.
+    chrome.storage.local.set({ bxMarkets: Object.fromEntries(Object.entries(m).map(([k, { id, symbol, dec, sizeDec, maxLev, minBase, minQuote, fM, fT }]) => [k, { id, symbol, dec, sizeDec, maxLev, minBase, minQuote, fM, fT }])) });
     if (state && !state.watch) { state.watch = Object.values(m).sort((a, b) => (b.vol24 || 0) - (a.vol24 || 0)).slice(0, 14).map((x) => x.symbol); save(); }
-    paintTrade(); syncStats();
+    paintTrade(); syncStats(); if (active) followActive();
   }).catch((e) => { marketsOk = false; paintTrade(); toast(`Lighter: ${e.message || e}`); setTimeout(loadMarkets, 5000); });
-  return marketsReady;
+  marketsReady = Object.keys(markets).length ? Promise.resolve() : fresh; // the list of the last start draws the charts at once
+  return fresh;
 }
 // Live last price, 24 h change, funding…; panels repaint once a second. One channel per market on screen: watchlist, charts, the Trade panel's market and open positions (break-even needs their price).
 const statOffs = new Map();
@@ -1011,19 +1045,9 @@ chrome.storage.onChanged.addListener((ch, area) => {
 });
 chrome.storage.sync.get(RR_DEF, (c) => {
   cfg = { ...RR_DEF, ...c };
-  chrome.storage.local.get({ bxTerminal: null, lxWorkspace: null }, async ({ bxTerminal, lxWorkspace }) => {
-    state = bxTerminal?.v >= 2 && bxTerminal.panes?.length ? bxTerminal : DEFAULT(lxWorkspace);
-    if (state.hideLines) for (const p of state.panes) p.hideLines = true; // was one switch for all charts
-    delete state.hideLines;
-    if (state.v < 4) { // once: saved charts go down to that set too (a chart with book layers gets absorption and open interest)
-      state.v = 4;
-      for (const p of state.panes) {
-        const book = p.inds.some((x) => ['heat', 'dom', 'fp'].includes(x.type));
-        p.inds = p.inds.filter((x) => !['dom', 'zones', 'big', 'pull', 'speed'].includes(x.type));
-        if (book) p.inds.push(...['absorb', 'oi'].filter((t) => !p.inds.some((x) => x.type === t)).map(newInd));
-      }
-      save();
-    }
+  chrome.storage.local.get({ bxTerminal: null, bxMarkets: null }, async ({ bxTerminal, bxMarkets }) => {
+    state = bxTerminal?.v >= 2 && bxTerminal.panes?.length ? bxTerminal : DEFAULT();
+    Object.assign(markets, bxMarkets);
     for (const p of state.panes) p.inds = p.inds.filter((x) => IND.DEFS[x.type]); // layers that were removed
     loadMarkets();
     await DR.load();

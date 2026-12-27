@@ -63,6 +63,13 @@ const { EXT, CHROME } = require('./env.cjs');
     assert.equal((await wrote(page, 'sync', 'risk')).at(-1), 5.37);
     await shot(page, 'risk', 'risk');
     await shot(page, 'limits', 'limits');
+    // Rules only the Mac / phone engine can keep aren't offered in the browser extension.
+    for (const id of ['maxLossPct', 'lossStreak', 'beAt', 'beLock']) assert.equal(await page.evaluate((i) => getComputedStyle(document.getElementById(i).closest('.row')).display, id), 'none', id);
+    // The collector's address: saved without its last slash, nonsense isn't.
+    await page.locator('nav [data-sec="app"]').click();
+    await page.locator('#flowUrl').fill('https://flow.example:10459/'); await page.locator('#flowUrl').blur();
+    await page.locator('#flowUrl').fill('my server'); await page.locator('#flowUrl').blur();
+    assert.deepEqual(await wrote(page, 'sync', 'flowUrl'), ['https://flow.example:10459']);
 
     // Every input is a real setting: nothing left over from another exchange.
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('main [id]')].filter((e) => e.matches('input,select') && !(e.id in RR_DEF) && e.id !== 'lockTrades').map((e) => e.id)), []);

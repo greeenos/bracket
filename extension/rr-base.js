@@ -4,11 +4,10 @@
 (() => {
   // State shared between the page scripts (who writes it in brackets).
   const R = globalThis.RR = {
-    block: '', // no new positions: daily limit, loss limit, losing streak, cooldown (rr-guard)
+    block: '', // no new positions: daily limit, cooldown (rr-guard)
     hold: '', // the market on the page is in a trade: no adding to it (rr-guard)
-    trades: '–', // "2/3 · history" for the card (rr-guard)
+    trades: '–', // "2/3" for the card (rr-guard)
     flashUntil: 0, // the Open buttons flash red until then (flash)
-    closedToday: null, dayRisk: null, // today's closed positions and 1 R in USDT (rr-guard -> the app)
     positions: [], // open positions as the adapter reads them (rr-guard)
     beVisual: null, beText: '', // the open trade's SL / break-even plan (rr-guard -> card, app)
     riskOverride: null, // risk typed into the card, applied at once until storage echoes it back (rr-card)

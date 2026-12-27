@@ -89,13 +89,12 @@ const T0 = 1763287220000;
     t.inTrade = await snap();
     t.vetoClose = await send('/api/close', {});
     t.vetoTpsl = await send('/api/tpsl', {});
-    // 5. Flat again, three positions opened and closed today: the daily limit blocks new ones.
+    // 5. Flat again, three positions opened today: the daily limit blocks new ones.
     await set(() => {
-      const now = Date.now(), p = (id, pnl) => ({ positionId: id, symbol: 'BTC_USDT', positionType: 1, state: 3, leverage: 20, closeVol: 50,
-        holdAvgPrice: 100, closeAvgPrice: 99, closeProfitLoss: pnl, fee: -0.1, createTime: now - 3 * 3600e3, updateTime: now - 2 * 3600e3 });
       __state.positions = []; __state.stop = null;
-      __state.hist = { list: [p('1', -5), p('2', 8), p('3', -5)], at: now };
+      const g = JSON.parse(localStorage.rrGuard); g.trades = 3; localStorage.rrGuard = JSON.stringify(g); // two more were opened today
     });
+    await run(4000); // a position missing for over 3 s is closed
     await run(2000);
     t.dailyLimit = await snap();
     t.xhrLimit = await sendXhr('/api/open');
@@ -121,7 +120,6 @@ const T0 = 1763287220000;
     assert.match(t.dailyLimit.card, /Daily limit 3\/3/);
     assert.equal(t.vetoLimit, 'Bracket: Daily limit 3/3');
     assert.equal(t.xhrLimit, 'Bracket: Daily limit 3/3');
-    assert.ok(t.dailyLimit.msgs.some((m) => m.rr === 'closed' && m.list.length === 3), 'journal');
     assert.equal(t.settings.risk, '1.5');
     assert.match(t.settings.card, /Risk\n−15\.00\n1\.50 %/);
     assert.match(t.settings.card, /^⛔ (BLOCKED – )?Cooldown 14:5\d/); // the position from step 4 closed: 15 min cooldown

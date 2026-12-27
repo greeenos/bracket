@@ -33,6 +33,7 @@ globalThis.OF = (() => {
     const top = (a) => { a = a.filter((v) => v > 0 && Number.isFinite(v)); if (!a.length) return 0; if (!(cut > 0)) return Math.max(...a); a.sort((x, z) => z - x); return a[Math.min(a.length - 1, Math.floor(a.length * cut / 100))]; };
     return { vol: top(rows.map((r) => r[0] + r[1])), n: top(rows.map((r) => r[2])), d: top(rows.map((r) => Math.abs(r[1] - r[0]))), side: top(rows.flatMap((r) => [r[0], r[1]])) };
   };
+  const share = (val, ref) => (ref > 0 && Number.isFinite(val) ? Math.min(1, val / ref) : 0);
   // A cell the filter picks out (ATAS's Filters): over a volume, trades, bid or ask size, or a share of the busiest row.
   const filterHit = (p, [s, b, n], R) => {
     const v = +p.fval || 0;
@@ -192,6 +193,76 @@ globalThis.OF = (() => {
       if (on.liq) this.drawLiqs(ox, v);
       ox.restore();
     }
+    // What a footprint cell is painted with: the row's colour by the scheme and shape, the filter's highlight, the grid.
+    // o: the row (s, b, n), its box (cx, x0, cw, top, h, half), the inputs p, the references R / all, the colours C.
+    fpCell(ox, o) {
+      const { r, s, b, n, cx, x0, cw, top, h, half, p, R, all, C } = o, { buy, sell, cellC, filtC, txt } = C, rv = s + b, rd = b - s;
+      // the colour of this row by the scheme (a share 0–1 of the busiest row)
+      const heat = (q) => `rgba(${fpRamp(q)},${(0.25 + 0.7 * q).toFixed(3)})`;
+      const tint = {
+        vol: () => `rgba(${cellC},${(0.06 + 0.6 * share(rv, R.vol)).toFixed(3)})`,
+        trades: () => `rgba(${cellC},${(0.06 + 0.6 * share(n, R.n)).toFixed(3)})`,
+        delta: () => `rgba(${rd >= 0 ? buy : sell},${(0.05 + 0.55 * share(Math.abs(rd), R.d)).toFixed(3)})`,
+        hvol: () => heat(share(rv, R.vol)), htr: () => heat(share(n, R.n)), hdelta: () => heat(share(Math.abs(rd), R.d)),
+        solid: () => `rgba(${cellC},.3)`,
+      }[p.paint];
+      const halves = p.paint === 'ba'; // Bid/Ask volume proportion: each half by its own side
+      const fillHalves = (x1, w1) => {
+        ox.fillStyle = `rgba(${sell},${(0.06 + 0.6 * share(s, R.side)).toFixed(3)})`; ox.fillRect(x1, top, w1 / 2, h);
+        ox.fillStyle = `rgba(${buy},${(0.06 + 0.6 * share(b, R.side)).toFixed(3)})`; ox.fillRect(x1 + w1 / 2, top, w1 / 2, h);
+      };
+      if (p.filter !== 'off' && filterHit(p, r, all || R)) { ox.fillStyle = `rgba(${filtC},.6)`; ox.fillRect(x0, top, cw, h); }
+      else if (p.shape === 'full') { if (halves) fillHalves(x0, cw); else if (tint) { ox.fillStyle = tint(); ox.fillRect(x0, top, cw, h); } }
+      else if (p.shape === 'ladder') { // only the side that won the row, in its own column
+        ox.fillStyle = `rgba(${rd >= 0 ? buy : sell},${(0.1 + 0.6 * share(Math.abs(rd), R.d)).toFixed(3)})`;
+        ox.fillRect(rd >= 0 ? cx : x0, top, cw / 2, h);
+      } else if (p.shape === 'baprof') { // selling to the left of the middle, buying to the right
+        const q = (half - 2) / (R.side || 1);
+        ox.fillStyle = `rgba(${sell},.55)`; ox.fillRect(cx - Math.min(s * q, half - 2), top + 1, Math.min(s * q, half - 2), h - 2);
+        ox.fillStyle = `rgba(${buy},.55)`; ox.fillRect(cx, top + 1, Math.min(b * q, half - 2), h - 2);
+      } else { // a bar from the candle's left edge: volume, trades or |delta|
+        const [val, ref] = p.shape === 'tprof' ? [n, R.n] : p.shape === 'dprof' ? [Math.abs(rd), R.d] : [rv, R.vol];
+        const w1 = cw * share(val, ref);
+        if (p.shape === 'dprof' || !tint) ox.fillStyle = `rgba(${p.shape === 'dprof' ? (rd >= 0 ? buy : sell) : cellC},.6)`;
+        else ox.fillStyle = tint().replace(/,[\d.]+\)$/, ',.6)');
+        if (halves && p.shape === 'vprof') fillHalves(x0, w1); else ox.fillRect(x0, top + 1, w1, h - 2);
+      }
+      if (p.border) { ox.strokeStyle = `rgba(${txt},.12)`; ox.lineWidth = 1; ox.strokeRect(x0 + 0.5, top + 0.5, cw - 1, h - 1); }
+    }
+    // What a footprint cell says (Content): one number, or two around the middle; an imbalance in bold in its side's colour.
+    fpText(ox, { s, b, n, cx, x0, cw, yy, im, p, C }) {
+      const { buy, sell, txt } = C, rv = s + b, rd = b - s;
+      const fmt = (v) => cell(v / (p.div || 1)), sgn = (d) => `${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}`;
+      const bold = (on) => { ox.font = `${on ? 700 : 500} 10px ${FONT}`; };
+      const pair = (l, lc, lb, r2, rc, rb) => {
+        bold(lb); ox.textAlign = 'right'; ox.fillStyle = lc; ox.fillText(l, cx - 4, yy);
+        bold(rb); ox.textAlign = 'left'; ox.fillStyle = rc; ox.fillText(r2, cx + 4, yy);
+        bold(false); ox.textAlign = 'center'; ox.fillStyle = `rgba(${txt},.35)`; ox.fillText(p.mode === 'ba' ? '×' : '|', cx, yy);
+      };
+      const plain = `rgba(${txt},.85)`, imc = im ? `rgb(${im.buy ? buy : sell})` : `rgb(${txt})`, dc = `rgb(${rd >= 0 ? buy : sell})`;
+      const nt = Number.isFinite(n) ? fmt(n) : '–';
+      if (p.mode === 'ba') pair(fmt(s), im?.sell ? `rgb(${sell})` : plain, im?.sell, fmt(b), im?.buy ? `rgb(${buy})` : plain, im?.buy);
+      else if (p.mode === 'vt') pair(fmt(rv), imc, !!im, nt, plain, false);
+      else if (p.mode === 'vd') pair(fmt(rv), imc, !!im, sgn(rd), dc, false);
+      else {
+        const [str, col2] = p.mode === 'delta' ? [sgn(rd), dc] : p.mode === 'trades' ? [nt, imc] : [fmt(rv), imc];
+        bold(!!im); ox.textAlign = p.shape === 'full' || p.shape === 'ladder' ? 'center' : 'right'; ox.fillStyle = col2;
+        ox.fillText(str, p.shape === 'full' || p.shape === 'ladder' ? cx : x0 + cw - 2, yy);
+      }
+    }
+    // Under each candle (Basis, Klustra): volume, delta, and with room delta % and the imbalances of each side.
+    fpSums(ox, under, { y, spacing, half, bars }, { h, bottom, C: { buy, sell, txt } }) {
+      for (const [cx, t, vol, d, imb] of under) {
+        const b = barAt(bars, t), y0 = b && y(b[3]), y1 = b && y(b[2]);
+        if (y0 == null || y1 == null) continue;
+        let ib = 0, is = 0; for (const [, im] of imb) { if (im.buy) ib++; if (im.sell) is++; }
+        const rows = [[short(vol), `rgb(${txt})`], [`${d >= 0 ? '+' : '−'}${short(Math.abs(d))}`, `rgb(${d >= 0 ? buy : sell})`]];
+        if (spacing >= 64 && vol) rows.push([`${d >= 0 ? '+' : '−'}${Math.round(Math.abs(d) / vol * 100)}%${ib ? ` ${ib}↑` : ''}${is ? ` ${is}↓` : ''}`, `rgba(${txt},.6)`]);
+        const bh = rows.length * 12 + 2, top = y0 + h / 2 + 6 + bh - 6 <= bottom ? y0 + h / 2 + 6 : y1 - h / 2 - bh; // under the candle, or over it near the bottom
+        ox.fillStyle = 'rgba(15,15,15,.6)'; ox.fillRect(cx - half + 2, top - 6, half * 2 - 4, bh);
+        rows.forEach(([s, col], i) => { ox.fillStyle = col; ox.fillText(s, cx, top + i * 12); });
+      }
+    }
     // Footprint, ATAS style (inputs in on.fp, the same groups as ATAS's footprint settings):
     //  Content – what a cell says: Bid × Ask (sold × bought), Volume, Trades, Volume and Trades, Volume and Delta, Delta.
     //  Mode – its shape: the full row, or a bar per row (Bid/Ask, Volume, Trades or Delta profile), or a Bid/Ask ladder.
@@ -202,7 +273,7 @@ globalThis.OF = (() => {
     // Stacked imbalances run to the right until a later candle trades through them. The candle's delta along the bottom.
     drawFp(ox, v) {
       const { x, y, spacing, W, H, step, rowPx, half, c, bars } = v, p = fpInputs(v.on.fp);
-      const buy = c('fp', 'up'), sell = c('fp', 'down'), cellC = c('fp', 'cell'), pocC = c('fp', 'poc'), txt = c('fp', 'text'), filtC = c('fp', 'filter');
+      const buy = c('fp', 'up'), sell = c('fp', 'down'), cellC = c('fp', 'cell'), pocC = c('fp', 'poc'), txt = c('fp', 'text'), C = { buy, sell, cellC, txt, filtC: c('fp', 'filter') };
       const two = ['ba', 'vt', 'vd'].includes(p.mode), cells = spacing >= 14;
       const words = cells && p.text && p.mode !== 'none' && spacing >= (two ? p.textW : p.textW * 0.65);
       const g = Math.max(1, Math.ceil((words ? 13 : 3) / Math.max(rowPx, 0.01))), h = Math.max(2, rowPx * g - 1); // rows merged to a readable height
@@ -217,8 +288,6 @@ globalThis.OF = (() => {
         seen.push({ t, cx, col, m, ref: refs(rows, p.cut) });
       }
       const all = p.prop === 'visible' ? refs(seen.flatMap((s) => [...s.m.values()]), p.cut) : null;
-      const fmt = (n) => cell(n / (p.div || 1)), sgn = (d) => `${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}`;
-      const k = (val, ref) => (ref > 0 && Number.isFinite(val) ? Math.min(1, val / ref) : 0);
       let dmax = 0;
       ox.font = `500 10px ${FONT}`; ox.textBaseline = 'middle';
       for (const { t, cx, col, m, ref: own } of seen) {
@@ -239,72 +308,16 @@ globalThis.OF = (() => {
             if (p.poc !== false && rw === pocR) { ox.fillStyle = `rgb(${pocC})`; ox.fillRect(cx - half, yy - 1, half * 2, 2); }
             continue;
           }
-          // the colour of this row by the scheme (a function of the share 0–1, so a profile bar can be stronger)
-          const heat = (q) => `rgba(${fpRamp(q)},${(0.25 + 0.7 * q).toFixed(3)})`;
-          const tint = {
-            vol: () => `rgba(${cellC},${(0.06 + 0.6 * k(rv, R.vol)).toFixed(3)})`,
-            trades: () => `rgba(${cellC},${(0.06 + 0.6 * k(n, R.n)).toFixed(3)})`,
-            delta: () => `rgba(${rd >= 0 ? buy : sell},${(0.05 + 0.55 * k(Math.abs(rd), R.d)).toFixed(3)})`,
-            hvol: () => heat(k(rv, R.vol)), htr: () => heat(k(n, R.n)), hdelta: () => heat(k(Math.abs(rd), R.d)),
-            solid: () => `rgba(${cellC},.3)`,
-          }[p.paint];
-          const halves = p.paint === 'ba'; // Bid/Ask volume proportion: each half by its own side
-          const fillHalves = (x1, w1) => {
-            ox.fillStyle = `rgba(${sell},${(0.06 + 0.6 * k(s, R.side)).toFixed(3)})`; ox.fillRect(x1, top, w1 / 2, h);
-            ox.fillStyle = `rgba(${buy},${(0.06 + 0.6 * k(b, R.side)).toFixed(3)})`; ox.fillRect(x1 + w1 / 2, top, w1 / 2, h);
-          };
-          if (p.filter !== 'off' && filterHit(p, r, all || R)) { ox.fillStyle = `rgba(${filtC},.6)`; ox.fillRect(x0, top, cw, h); }
-          else if (p.shape === 'full') { if (halves) fillHalves(x0, cw); else if (tint) { ox.fillStyle = tint(); ox.fillRect(x0, top, cw, h); } }
-          else if (p.shape === 'ladder') { // only the side that won the row, in its own column
-            ox.fillStyle = `rgba(${rd >= 0 ? buy : sell},${(0.1 + 0.6 * k(Math.abs(rd), R.d)).toFixed(3)})`;
-            ox.fillRect(rd >= 0 ? cx : x0, top, cw / 2, h);
-          } else if (p.shape === 'baprof') { // selling to the left of the middle, buying to the right
-            const q = (half - 2) / (R.side || 1);
-            ox.fillStyle = `rgba(${sell},.55)`; ox.fillRect(cx - Math.min(s * q, half - 2), top + 1, Math.min(s * q, half - 2), h - 2);
-            ox.fillStyle = `rgba(${buy},.55)`; ox.fillRect(cx, top + 1, Math.min(b * q, half - 2), h - 2);
-          } else { // a bar from the candle's left edge: volume, trades or |delta|
-            const [val, ref] = p.shape === 'tprof' ? [n, R.n] : p.shape === 'dprof' ? [Math.abs(rd), R.d] : [rv, R.vol];
-            const w1 = cw * k(val, ref);
-            if (p.shape === 'dprof' || !tint) ox.fillStyle = `rgba(${p.shape === 'dprof' ? (rd >= 0 ? buy : sell) : cellC},.6)`;
-            else ox.fillStyle = tint().replace(/,[\d.]+\)$/, ',.6)');
-            if (halves && p.shape === 'vprof') fillHalves(x0, w1); else ox.fillRect(x0, top + 1, w1, h - 2);
-          }
-          if (p.border) { ox.strokeStyle = `rgba(${txt},.12)`; ox.lineWidth = 1; ox.strokeRect(x0 + 0.5, top + 0.5, cw - 1, h - 1); }
-          if (words) {
-            const bold = (on) => { ox.font = `${on ? 700 : 500} 10px ${FONT}`; };
-            const pair = (l, lc, lb, r2, rc, rb) => {
-              bold(lb); ox.textAlign = 'right'; ox.fillStyle = lc; ox.fillText(l, cx - 4, yy);
-              bold(rb); ox.textAlign = 'left'; ox.fillStyle = rc; ox.fillText(r2, cx + 4, yy);
-              bold(false); ox.textAlign = 'center'; ox.fillStyle = `rgba(${txt},.35)`; ox.fillText(p.mode === 'ba' ? '×' : '|', cx, yy);
-            };
-            const plain = `rgba(${txt},.85)`, imc = im ? `rgb(${im.buy ? buy : sell})` : `rgb(${txt})`, dc = `rgb(${rd >= 0 ? buy : sell})`;
-            const nt = Number.isFinite(n) ? fmt(n) : '–';
-            if (p.mode === 'ba') pair(fmt(s), im?.sell ? `rgb(${sell})` : plain, im?.sell, fmt(b), im?.buy ? `rgb(${buy})` : plain, im?.buy);
-            else if (p.mode === 'vt') pair(fmt(rv), imc, !!im, nt, plain, false);
-            else if (p.mode === 'vd') pair(fmt(rv), imc, !!im, sgn(rd), dc, false);
-            else {
-              const [str, col2] = p.mode === 'delta' ? [sgn(rd), dc] : p.mode === 'trades' ? [nt, imc] : [fmt(rv), imc];
-              bold(!!im); ox.textAlign = p.shape === 'full' || p.shape === 'ladder' ? 'center' : 'right'; ox.fillStyle = col2;
-              ox.fillText(str, p.shape === 'full' || p.shape === 'ladder' ? cx : x0 + cw - 2, yy);
-            }
-          }
+          const o = { r, s, b, n, cx, x0, cw, top, h, half, yy, im, p, R, all, C };
+          this.fpCell(ox, o);
+          if (words) this.fpText(ox, o);
           if (p.poc !== false && rw === pocR) { ox.lineWidth = 1.5; ox.strokeStyle = `rgb(${pocC})`; ox.strokeRect(x0 + 0.75, top + 0.75, cw - 1.5, h - 1.5); }
         }
       }
       ox.font = `500 10px ${FONT}`; ox.textAlign = 'center';
       this.drawStacks(ox, v, stacks, buy, sell);
-      // Under each candle (Basis, Klustra): volume, delta, and with room delta % and the imbalances of each side.
       this.underH = under.length ? h / 2 + 4 + (spacing >= 64 ? 3 : 2) * 12 : 0; // signals below a candle go under this block
-      for (const [cx, t, vol, d, imb] of under) {
-        const b = barAt(bars, t), y0 = b && y(b[3]), y1 = b && y(b[2]);
-        if (y0 == null || y1 == null) continue;
-        let ib = 0, is = 0; for (const [, im] of imb) { if (im.buy) ib++; if (im.sell) is++; }
-        const rows = [[short(vol), `rgb(${txt})`], [`${d >= 0 ? '+' : '−'}${short(Math.abs(d))}`, `rgb(${d >= 0 ? buy : sell})`]];
-        if (spacing >= 64 && vol) rows.push([`${d >= 0 ? '+' : '−'}${Math.round(Math.abs(d) / vol * 100)}%${ib ? ` ${ib}↑` : ''}${is ? ` ${is}↓` : ''}`, `rgba(${txt},.6)`]);
-        const bh = rows.length * 12 + 2, top = y0 + h / 2 + 6 + bh - 6 <= bottom ? y0 + h / 2 + 6 : y1 - h / 2 - bh; // under the candle, or over it near the bottom
-        ox.fillStyle = 'rgba(15,15,15,.6)'; ox.fillRect(cx - half + 2, top - 6, half * 2 - 4, bh);
-        rows.forEach(([s, col], i) => { ox.fillStyle = col; ox.fillText(s, cx, top + i * 12); });
-      }
+      this.fpSums(ox, under, v, { h, bottom, C });
       if (cells && g > 1 && p.stats !== false) { ox.textAlign = 'right'; ox.fillStyle = `rgba(${txt},.5)`; ox.fillText(`Rows merged ×${g} to fit the figures`, W - 8, bottom - 8); ox.textAlign = 'center'; } // right: the empty space after the last candle
       if (p.delta === false) return;
       for (const [cx, d] of cols) { // delta: a bar at any zoom, its number when there's room

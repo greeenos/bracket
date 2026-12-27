@@ -60,18 +60,6 @@ globalThis.rrTrack = (g, ids, now, cooldownMs, canClose = true) => {
   }
   return n;
 };
-// Trades today + cooldown from the exchange's position history (every closed position, from any device) plus the open positions.
-// A trade = a position opened today (local day, by its open time); the cooldown runs from the last close.
-globalThis.rrFromHistory = (history, open, now, cooldownMs) => {
-  const day0 = new Date(now).setHours(0, 0, 0, 0), today = new Set();
-  let lastClose = 0;
-  for (const p of history) {
-    if (+p.createTime >= day0) today.add(String(p.positionId));
-    if (p.state == null || p.state == 3) lastClose = Math.max(lastClose, +p.updateTime || 0); // 3 = closed
-  }
-  for (const p of open) if (!(+p.createTime < day0)) today.add(String(p.positionId)); // open time unknown: counts
-  return { trades: today.size, until: lastClose ? lastClose + cooldownMs : 0 };
-};
 // Losing streak over closed trades, newest first: a loss = PnL at or below −0.5 R (unit = 1 R in USDT; without one any loss).
 // Break-even exits (+0.1 R, or a few cents lost to the stop's limit offset) end the streak.
 globalThis.rrLossStreak = (closed, unit) => {
@@ -125,4 +113,4 @@ globalThis.rrStats = (closed) => {
     best: list.reduce((a, t) => !a || t.pnl > a.pnl ? t : a, null), worst: list.reduce((a, t) => !a || t.pnl < a.pnl ? t : a, null),
     hold: mean(known(list), held), holdWin: mean(known(w), held), holdLoss: mean(known(l), held) };
 };
-if (typeof module === 'object') module.exports = { rrSize, rrTp, rrMaxVol, rrTrack, rrFromHistory, rrBreakEven, rrLossStreak, rrRounds, rrStats };
+if (typeof module === 'object') module.exports = { rrSize, rrTp, rrMaxVol, rrTrack, rrBreakEven, rrLossStreak, rrRounds, rrStats };

@@ -3,6 +3,7 @@ const read = (t) => t.type === 'checkbox' ? t.checked : t.type === 'number' || t
 const write = (k, v) => { const e = $(k); if (!e) return; if (e.type === 'checkbox') e.checked = v; else e.value = v; };
 for (const i of document.querySelectorAll('[data-ic]')) i.outerHTML = ICON(i.dataset.ic, 26);
 // The Mac app and the phone: no Lighter tab, so nothing there counts closed trades (the lock would never open) or shows its page.
+// The extension: no fills and no stop to move, so the daily loss, losing streak and break-even rows (data-app) are only the apps'.
 const inApp = !!globalThis.webkit?.messageHandlers?.store;
 document.body.classList.toggle('app', inApp);
 const mmss = (ms) => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
@@ -73,8 +74,8 @@ chrome.storage.sync.get(DEF, (c) => {
     const tick = () => {
       const n = g.day === new Date().toDateString() ? g.trades : 0, left = g.until - Date.now();
       const [text, cls] = n >= c.maxTrades ? ['Daily limit reached', 'bad']
-        : g.lossHit && g.day === new Date().toDateString() ? ['Daily loss limit', 'bad'] : left > 0 ? [`Cooldown ${mmss(left)}`, 'bad'] : ['Ready', 'ok'];
-      $('stTrades').textContent = `Trades today ${n}/${c.maxTrades}${g.src === 'history' ? ' (history)' : ''}`;
+        : left > 0 ? [`Cooldown ${mmss(left)}`, 'bad'] : ['Ready', 'ok'];
+      $('stTrades').textContent = `Trades today ${n}/${c.maxTrades}`;
       $('stState').textContent = text; $('stState').className = cls;
     };
     tick(); setInterval(tick, 1000);
@@ -112,6 +113,10 @@ chrome.storage.onChanged.addListener((ch, area) => {
 const save = ({ target: t }) => {
   let v = read(t);
   if (!(t.id in DEF)) return;
+  if (t.id === 'flowUrl') {
+    v = t.value = v.trim().replace(/\/+$/, '');
+    if (v && !/^https?:\/\/[^\s/]+$/.test(v)) return void ($('msg').textContent = 'The collector address looks like https://my-server.example:10459');
+  }
   if (typeof v === 'number') {
     if (t.max !== '' && v > +t.max) t.value = v = +t.max;
     if (!(v >= +t.min)) return;
@@ -125,7 +130,7 @@ addEventListener('input', (e) => { if (e.target.type === 'number') { save(e); re
 addEventListener('change', (e) => { if (e.target.type !== 'number') save(e); refresh(); });
 
 $('reset').onclick = () => {
-  const look = Object.keys(DEF).filter((k) => !['riskHold', 'simOn', 'simCap'].includes(k) && !$('lockable').contains($(k)));
+  const look = Object.keys(DEF).filter((k) => !['riskHold', 'simOn', 'simCap', 'flowUrl'].includes(k) && !$('lockable').contains($(k)));
   chrome.storage.sync.set(Object.fromEntries(look.map((k) => [k, DEF[k]])), () => {
     for (const k of look) write(k, DEF[k]);
     chartCustom = false;

@@ -1,5 +1,5 @@
 const assert = require('node:assert');
-const { rrSize, rrTp, rrMaxVol, rrTrack, rrFromHistory, rrBreakEven, rrLossStreak, rrStats } = require('../extension/calc.js');
+const { rrSize, rrTp, rrMaxVol, rrTrack, rrBreakEven, rrLossStreak, rrStats } = require('../extension/calc.js');
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
 // no fees: 2 USDT risk / 10 distance = 0.2
@@ -51,20 +51,6 @@ assert.ok(!('a' in g.open)); assert.strictEqual(g.closed, 1);
 g = rrTrack(g, ['b'], t + 24 * 3600e3, M);               assert.strictEqual(g.trades, 0);   // new day, carried position not recounted
 assert.strictEqual(g.closed, 1);                                                   // lifetime count survives the day reset
 g = rrTrack({ day: g.day, trades: 0, open: { x: t } }, [], t + 3600e3, M, false); assert.ok('x' in g.open); // warm-up: no closes
-// position history: today's opens (closed + still open, deduped), cooldown from the last close
-{
-  const now = new Date(2026, 9, 8, 15).getTime(), h = (n) => now - n * 3600e3, M = 15 * 60e3;
-  const hist = [
-    { positionId: 1, createTime: h(5), updateTime: h(4), state: 3 },
-    { positionId: 2, createTime: h(2), updateTime: h(1), state: 3 },
-    { positionId: 3, createTime: h(30), updateTime: h(3), state: 3 },  // opened yesterday, closed today: not today's trade
-  ];
-  let x = rrFromHistory(hist, [{ positionId: 4, createTime: h(0.5) }, { positionId: 2 }], now, M);
-  assert.strictEqual(x.trades, 3);                                     // 1, 2, 4 (2 is not counted twice)
-  near(x.until, h(1) + M);                                              // latest close + cooldown
-  assert.strictEqual(rrFromHistory([], [{ positionId: 9 }], now, M).trades, 1); // unknown open time counts
-  assert.deepStrictEqual(rrFromHistory([], [], now, M), { trades: 0, until: 0 });
-}
 // break-even stop: trigger at 5R, new SL nets +0.1R after fees, rounded to the tick on the profit side
 {
   const L = { side: 'LONG', avg: 1000, sl: 990, at: 5, lock: 0.1, tick: 0.1, dec: 1 };

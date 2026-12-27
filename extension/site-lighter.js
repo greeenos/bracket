@@ -113,10 +113,6 @@
         posLists(j).forEach(onPositions);
       }
     },
-    // shortcut: no Position History yet – trades today / cooldown / loss limit come from the live position count only.
-    // Add Lighter's trade history (needs its auth token) if the realized-PnL limits are wanted here.
-    history: () => null,
-    pullHistory() {},
 
     // ---- account / market ----
     loggedIn: () => !$('connect-wallet-button'),

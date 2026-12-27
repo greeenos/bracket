@@ -35,16 +35,17 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), wait
 
   // ---- the engine as the terminal drives it
   let key = { ready: false, account: null, msg: 'Add your Lighter API key: menu Bracket → Lighter API Key…' }, pos = '0', answer = { ok: true, msg: '0xhash' }, fills = [], stop = { ok: true, sl: null }, imf = '5.00', mmode = 0, levAnswer = { ok: true, msg: '0xlev' };
-  const orders = [], got = [], moves = [], levs = [], flats = [];
+  let live = true, resting = 0, onBook = null, book = null, down = false; const orders = [], got = [], moves = [], levs = [], flats = [];
   const ctx = vm.createContext({
     location: { pathname: '/app.html' }, chrome: {}, queueMicrotask, Date, Math, JSON, Object,
     markets: { BTC: { id: 1, symbol: 'BTC', dec: 1, sizeDec: 5, maxLev: 50, minBase: 0.0002, minQuote: 10, fM: 0, fT: 0, last: 47000 }, ETH: { id: 0, symbol: 'ETH', dec: 2, sizeDec: 4, maxLev: 50, minBase: 0.005, minQuote: 10, fM: 0, fT: 0, last: 1550 } },
     cfg: { risk: 2, rr: 2, beAt: 5, beLock: 0.1, tradeLock: true, labelValues: true, maxTrades: 3, cooldownMin: 15, maxLossPct: 3, lossStreak: 2, lossPauseMin: 60 }, active: { st: { sym: 'BTC' } }, panes: [],
     webkit: { messageHandlers: { trade: { postMessage: async (m) => m.op === 'status' ? key : m.op === 'stop' ? stop : m.op === 'be' ? (moves.push(m), { ok: true, msg: '' }) : m.op === 'lev' ? (levs.push(m), levAnswer) : m.op === 'flat' ? (flats.push(m), { ok: true, msg: 'position closed · 2 of 2 orders cancelled' }) : (orders.push(m), answer) } } },
     fetch: async (url) => ({ json: async () => /\/trades\?account_index=77&/.test(url) ? { trades: fills } : (assert.match(url, /account\?by=index&value=77$/), { accounts: [{ available_balance: '70', collateral: '70', l1_address: '0xabc',
-      positions: [{ market_id: 1, symbol: 'BTC', initial_margin_fraction: imf, margin_mode: mmode, position: pos, sign: 1, avg_entry_price: '47000' }] }] }) }),
+      positions: [{ market_id: 1, symbol: 'BTC', initial_margin_fraction: imf, margin_mode: mmode, open_order_count: resting, position: pos, sign: 1, avg_entry_price: '47000' }] }] }) }),
   });
-  ctx.LX = { raw: (p) => ctx.fetch(`https://mainnet.zklighter.elliot.ai/api/v1${p}`).then((r) => r.json()) }; // lighter.js's shared read, without its sockets
+  ctx.LX = { raw: (p) => down ? Promise.reject(Error('down')) : ctx.fetch(`https://mainnet.zklighter.elliot.ai/api/v1${p}`).then((r) => r.json()), fresh: () => live,
+    book: (id, fn) => { onBook = id; if (book) fn(book); return () => { onBook = null; }; } }; // lighter.js's shared read, without its sockets
   vm.runInContext(read('extension/calc.js'), ctx); vm.runInContext(read('mac/engine.js'), ctx);
   const port = ctx.chrome.tabs.connect(1, { name: 'chart' }), send = async (m) => { port.postMessage(m); await wait(); await wait(); };
   port.onMessage.addListener((m) => got.push(m));
@@ -109,6 +110,14 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), wait
   assert.ok(Math.abs(orders[0].sl.price - 462973.5) <= 0.5);
   assert.equal(last('event').ok, true); assert.match(last('event').msg, /LONG 0\.00595 BTC sent to Lighter \(limit 47,000\.0, SL 46,765\.0, TP 47,470\.0\)/);
 
+  // ---- one trade at a time counts orders too: one just sent, then one resting in the book; the daily limit counts them as trades
+  await send({ type: 'open', side: 'LONG' }); assert.match(last('event').msg, /last BTC order isn’t on the account yet/);
+  resting = 1; skew += 4000; await send({ type: 'tick' }); await send({ type: 'tick' });
+  await send({ type: 'open', side: 'LONG' }); assert.match(last('event').msg, /BTC order is already waiting in the book/);
+  ctx.cfg.tradeLock = false; ctx.cfg.maxTrades = 1; await send({ type: 'tick' }); assert.equal(last().block, 'Daily limit 1/1');
+  ctx.cfg.tradeLock = true; ctx.cfg.maxTrades = 3; resting = 0; skew += 11000; await send({ type: 'tick' }); await send({ type: 'tick' });
+  assert.deepEqual([last().hold, last().block, orders.length], ['', undefined, 1]);
+
   // SL above ENTRY = a short; Market = filled now, bounded 0.3 % below the last price.
   await send({ type: 'move', k: 'sl', price: 47235 }); await send({ type: 'mode', mode: 'market' });
   s = last(); assert.deepEqual([s.hud.side, s.hud.mode, s.lines.tp], ['SHORT', 'Market', 46530]);
@@ -116,6 +125,19 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), wait
   await send({ type: 'open', side: 'SHORT' });
   assert.deepEqual([orders[1].isAsk, orders[1].ioc, orders[1].price, orders[1].sl.trigger, orders[1].tp.trigger], [true, true, 468590, 472350, 465300]);
   assert.deepEqual([last('event').ok, last('event').msg], [false, 'Lighter: not enough margin']); // Lighter's own words
+  // Market without a live price waits; so does everything once the account can't be read.
+  live = false; await send({ type: 'open', side: 'SHORT' }); assert.match(last('event').msg, /No live BTC price/); live = true;
+  down = true; skew += 21000; await send({ type: 'tick' }); await send({ type: 'open', side: 'SHORT' }); assert.match(last('event').msg, /isn’t answering about your account/);
+  down = false; skew += 4000; await send({ type: 'tick' }); await send({ type: 'tick' }); assert.equal(orders.length, 2);
+  // The size of a market order counts with where the book fills it: 46,953 here (0.10 % lower), never past the 0.3 % it may slip.
+  const { fillPx } = require('../mac/engine.js'), B = { asks: new Map([[102, 1], [101, 1]]), bids: new Map([[99, 1], [100, 1]]) };
+  assert.deepEqual([fillPx(B, true, 1), fillPx(B, true, 2), fillPx(B, false, 2), fillPx(B, true, 3)], [101, 101.5, 99.5, 0]);
+  const before = +last().hud.qty; assert.equal(onBook, 1);
+  book = { asks: new Map(), bids: new Map([[46953, 5]]) }; await send({ type: 'mode', mode: 'limit' }); assert.equal(onBook, null);
+  await send({ type: 'mode', mode: 'market' });
+  assert.equal(last().lines.entry, 46953); assert.ok(+last().hud.qty < before && +last().hud.risk <= 1.4, last().hud.qty); assert.match(last().warns.join(), /Expected fill 46,953\.0, 0\.10 %/);
+  book.bids = new Map([[46000, 5]]); await send({ type: 'tick' }); assert.equal(last().lines.entry, 46859);
+  await send({ type: 'open', side: 'SHORT' }); assert.equal(orders[2].price, 468590); orders.pop(); book = null; // the worst price stays 0.3 % past the last one
 
   // Too little risk for one size step, and an open position with the trade lock: no order.
   await send({ type: 'mode', mode: 'limit' }); await send({ type: 'move', k: 'sl', price: 30000 }); await send({ type: 'move', k: 'entry', price: 47000 });
@@ -143,6 +165,9 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), wait
   assert.equal(last().warns.at(-1), 'SL at break-even+ 47,023.5 ✓'); assert.deepEqual([last().position.beTrigger, last().position.beHit, moves.length], [48175, true, 1]);
   stop = { ok: false, msg: 'no answer' }; skew += 6000; await send({ type: 'tick' }); await send({ type: 'tick' });
   assert.equal(last().warns.at(-1), 'Stop not read: no answer'); assert.equal(moves.length, 1); // the stop unknown: nothing is moved
+  ctx.markets.BTC.last = 46500; await send({ type: 'tick' }); // 1.1 % under the 47,023.5 stop and still open: said out loud, once
+  assert.match(last().warns.at(-1), /past the stop 47,023\.5 and the position is still open/);
+  await send({ type: 'tick' }); assert.equal(got.filter((m) => m.kind === 'toast').length, 1);
   ctx.markets.BTC.last = 47000;
 
   // ---- the rules on the account's own fills: a close 5 minutes ago keeps new trades out for the cooldown, the lines of the open trade stay

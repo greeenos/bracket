@@ -74,13 +74,13 @@ globalThis.LX = (() => {
   // A socket that goes quiet (sleep, Wi-Fi change, a drop nobody closes) is replaced; so is every socket after 30 min,
   // which brings fresh order book snapshots (one missed delete would otherwise leave a level there all day).
   const subs = new Map(); // 'order_book/1' -> Set(fn)
-  let ws = null, lastMsg = 0, openedAt = 0;
+  let ws = null, lastMsg = 0, openedAt = 0, gotAt = 0; // gotAt: the last message on any socket (lastMsg also restarts with a new one)
   const send = (m) => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
   function open() {
     ws = new WebSocket(WS); openedAt = lastMsg = Date.now();
     ws.onopen = () => { for (const ch of subs.keys()) send({ type: 'subscribe', channel: ch }); };
     ws.onmessage = (e) => {
-      lastMsg = Date.now();
+      lastMsg = gotAt = Date.now();
       let m; try { m = JSON.parse(e.data); } catch { return; }
       const fns = m.channel && subs.get(m.channel.replace(':', '/'));
       if (fns) for (const fn of fns) fn(m);
@@ -93,7 +93,10 @@ globalThis.LX = (() => {
     if (ws && subs.size && (now - lastMsg > 20e3 || now - openedAt > 30 * 60e3)) { ws.onclose = null; ws.close(); ws = null; open(); }
   }, 5e3);
   // Live data flowing: a message in the last 20 s (only meaningful while something is subscribed).
-  const live = () => !!ws && ws.readyState === 1 && Date.now() - lastMsg < 20e3;
+  const live = () => !!ws && ws.readyState === 1 && Date.now() - gotAt < 20e3;
+  // Is a number that came at `at` still the market's? Lighter sends a market's stats when they change (a quiet one: once a
+  // minute) and at every subscribe, so: it came on the socket that is alive now.
+  const fresh = (at) => live() && at >= openedAt;
   function sub(ch, fn) {
     let s = subs.get(ch);
     if (!s) { subs.set(ch, s = new Set()); if (!ws) open(); else send({ type: 'subscribe', channel: ch }); }
@@ -151,7 +154,7 @@ globalThis.LX = (() => {
 
   // Live numbers of one market: fn({ SYMBOL: { last, mark, chg, … } }). Per market, not market_stats/all: that one
   // carries every market several times a second (~145 KB/s, most of a phone's data).
-  const stats = (id, fn) => sub(`market_stats/${id}`, (m) => { const x = m.market_stats; if (x?.symbol) fn({ [x.symbol]: stat(x) }); });
+  const stats = (id, fn) => sub(`market_stats/${id}`, (m) => { const x = m.market_stats; if (x?.symbol) fn({ [x.symbol]: { ...stat(x), at: Date.now() } }); });
 
   // An account's own fills, newest first (public). known: what an earlier call returned, only newer ones are read then.
   // shortcut: at most 10 pages (1,000 fills) a read, `more` = there are older ones; raise it when that hides trades you need.
@@ -166,5 +169,5 @@ globalThis.LX = (() => {
     // Ten pages without meeting the known ones leave a hole: those are dropped rather than joined across it.
     return met ? { list: [...list, ...known.list], more: known.more } : { list, more: !!cursor };
   };
-  return { RES, markets, candles, account, fills, book, trades, stats, live, raw, json, forget: () => recent.clear() };
+  return { RES, markets, candles, account, fills, book, trades, stats, live, fresh, raw, json, forget: () => recent.clear() };
 })();

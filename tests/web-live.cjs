@@ -58,11 +58,14 @@ const { CHROME } = require('./env.cjs');
       await page.waitForTimeout(500);
     };
     await page.waitForTimeout(3000); // the chart settles on the latest candle after its first live update
+    // ENTRY and SL where a finger can reach them, whatever the market does now, and room to pan between them
+    await page.evaluate(() => { const p = panes[0], H = p.chart.panes()[0].getHeight(); for (const [k, q] of [['entry', 0.3], ['sl', 0.65]]) p.move(k, +p.main().coordinateToPrice(H * q).toFixed(p.dec())); });
+    await page.waitForTimeout(1200);
     const a = await at();
     await swipe(a.x, a.y + 9, 0, 5);
     const b = await at();
     assert(b.sl < a.sl && b.entry === a.entry && b.range === a.range, `the stop moved, nothing else: ${JSON.stringify([a, b])}`);
-    await swipe(a.x, b.y - 60, 12, 0);
+    await swipe(a.x, await page.evaluate(() => { const p = panes[0], l = tab.state.lines, y = (v) => p.main().priceToCoordinate(v); return document.querySelector('.pane .lw').getBoundingClientRect().top + (y(l.entry) + y(l.sl)) / 2; }), 12, 0);
     const c = await at();
     assert(c.range !== b.range && c.sl === b.sl, 'the chart pans, the stop stays');
 

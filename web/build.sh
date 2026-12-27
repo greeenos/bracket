@@ -14,5 +14,6 @@ for page in app.html options.html; do
   HEAD="$HEAD" perl -0pi -e 's{<meta name="viewport"[^>]*>}{<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">$ENV{HEAD}}; s{<script src=}{<script src="host.js"></script><script src="shim.js"></script><script src="engine.js"></script>\n<script src=}' "$OUT/www/$page"
   grep -q 'src="host.js"' "$OUT/www/$page"
 done
+find "$OUT/www" -type f \( -name '*.js' -o -name '*.html' -o -name '*.svg' \) -exec gzip -9kn {} +  # aiohttp sends the .gz to browsers that take it: a third of the size
 cp web/serve.py web/test_serve.py web/Dockerfile web/compose.yml "$OUT/"
 echo "$OUT"

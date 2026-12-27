@@ -27,6 +27,7 @@ const { EXT, CHROME } = require('./env.cjs');
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     await page.addInitScript(() => {
       const store = { sync: { flowUrl: 'https://flow.test:10459' }, local: {} };
+      window.netMode = sessionStorage.netMode || '';
       window.saved = store; window.subs = []; window.fetched = [];
       const area = (n) => ({
         get(defaults, cb) { setTimeout(() => cb({ ...defaults, ...store[n] }), 0); },
@@ -58,6 +59,8 @@ const { EXT, CHROME } = require('./env.cjs');
       const now = () => Date.now();
       window.fetch = async (url) => {
         url = String(url); fetched.push(url);
+        if (netMode === 'down') throw new TypeError('Failed to fetch');
+        if (netMode === 'nolist' && url.includes('/orderBookDetails')) return new Promise(() => {});
         const j = (x) => ({ ok: true, status: 200, json: async () => x });
         if (url.includes('/orderBookDetails')) return j({ order_book_details: Object.entries(M).map(([s, [id, px, dec, sd, imf]]) => ({
           symbol: s, market_id: id, market_type: 'perp', status: 'active', price_decimals: dec, size_decimals: sd, min_initial_margin_fraction: imf,
@@ -89,9 +92,6 @@ const { EXT, CHROME } = require('./env.cjs');
           if (url.includes('/api/fp')) return j({ t: rows.map((r) => r[0]), p: rows.map((r) => r[1]), buy: rows.map(() => 1.5), sell: rows.map(() => 0.5) });
           const mins = Array.from({ length: 10 }, (_, i) => t0 + i * 60), ev = { ts: [(t0 + 120) * 1000], p: [46950], usd: [140850], buy: [true] };
           if (url.includes('/api/oi')) return j({ t: mins, oi: mins.map((_, i) => 180e6 + i * 1e6) });
-          if (url.includes('/api/cnt')) return j({ ts: mins.map((t) => t * 1000), n: mins.map(() => 120) });
-          if (url.includes('/api/big')) return j({ ...ev, x: [22] });
-          if (url.includes('/api/pull')) return j({ ...ev, x: [9], age: [40] });
           return j({ ...ev, size: [3] });
         }
         return { ok: false, status: 404, json: async () => ({}) };
@@ -142,7 +142,7 @@ const { EXT, CHROME } = require('./env.cjs');
     await page.evaluate(() => { const b = panes[0].bars(); b.splice(b.length - 4, 3);
       sock.emit({ type: 'subscribed/trade', channel: 'trade:1', trades: [{ trade_id: 990001, timestamp: Date.now(), price: '47000', size: '0.001', usd_amount: '47', is_maker_ask: true }] }); });
     await page.waitForFunction((n) => panes[0].bars().length === n && panes[0].bars().every((b, i, a) => !i || b[0] - a[i - 1][0] === 60), n0);
-    assert.match(await page.locator('#conn span').textContent(), /markets/); // live data flowing
+    await page.waitForFunction(() => /markets/.test(document.querySelector('#conn span').textContent)); // live data flowing (repainted every 2 s)
     assert.equal((await page.locator('#symBtn').innerText()).trim(), 'BTC');
     assert.equal(await page.locator('#tfs .on').innerText(), '1m');
 
@@ -587,17 +587,37 @@ const { EXT, CHROME } = require('./env.cjs');
     assert((await box('#grid')).width > 350);
     if (process.env.BRACKET_SHOTS) await page.screenshot({ path: path.join(process.env.BRACKET_SHOTS, 'terminal-narrow.png') });
 
-    // ---- a layout saved before the short set of layers goes down to it once (its own settings kept); the rest can be added back ----
+    // ---- a saved layout with layers that were removed opens without them ----
     const old = await page.evaluate(() => JSON.parse(JSON.stringify(saved.local.bxTerminal)));
     const ind = (type, p) => ({ id: type, type, color: '#fff', ...(p && { p }) });
     Object.assign(old, { v: 2, layout: '2h', panes: [{ ...old.panes[0], inds: [ind('heat'), ind('dom'), ind('walls', { wall: 9 }), ind('big', { min: 15 }), ind('zones')] }, { ...old.panes[0], id: 'p2', inds: [ind('vol'), ind('zones')] }] });
     await page.addInitScript((st) => { saved.local.bxTerminal = st; }, old);
     await page.reload();
-    await page.waitForFunction(() => typeof panes !== 'undefined' && panes.length === 2 && saved.local.bxTerminal?.v === 4);
+    await page.waitForFunction(() => typeof panes !== 'undefined' && panes.length === 2 && panes[0].bars().length > 0);
     const kept = () => page.evaluate(() => panes.map((p) => p.st.inds.map((x) => `${x.type}${x.p ? ':' + Object.values(x.p) : ''}`).join(' ')));
-    assert.deepEqual(await kept(), ['absorb oi', 'vol']); // the removed layers (heatmap, walls, delta, …) are dropped
+    assert.deepEqual(await kept(), ['', 'vol']);
 
-    assert.deepEqual(errors, []);
+    // ---- opened without a connection: it says so and loads by itself once there is one ----
+    await page.evaluate(() => { sessionStorage.netMode = 'down'; });
+    await page.reload();
+    await page.waitForFunction(() => /trying again/.test(document.querySelector('.pane .pmsg')?.textContent));
+    await page.evaluate(() => { netMode = ''; });
+    await page.waitForFunction(() => panes[0].bars().length > 0 && document.querySelector('.pane .pmsg').hidden, null, { timeout: 12000 });
+    // Older candles that can't be had aren't asked for in a loop.
+    const asked = await page.evaluate(async () => {
+      netMode = 'down'; const n = fetched.length; panes[0].chart.timeScale().setVisibleLogicalRange({ from: -5, to: 60 });
+      await new Promise((r) => setTimeout(r, 1500)); netMode = ''; return fetched.slice(n).filter((u) => u.includes('/candles') && u.includes('count_back=500')).length;
+    });
+    assert.equal(asked, 1);
+    // The market list of the last start (never its prices) draws the chart before the new one is in.
+    const list = await page.evaluate(() => saved.local.bxMarkets);
+    assert.deepEqual([list.BTC.id, list.BTC.maxLev, 'last' in list.BTC], [1, 50, false]);
+    await page.addInitScript((l) => { saved.local.bxMarkets = l; }, list);
+    await page.evaluate(() => { sessionStorage.netMode = 'nolist'; });
+    await page.reload();
+    await page.waitForFunction(() => panes[0]?.bars().length > 0 && !marketsOk);
+
+    assert.deepEqual(errors.filter((e) => !/Failed to fetch/.test(e)), []);
     console.log('ok: terminal layout, watchlist + symbol search, timeframes, chart types, indicators, account + positions, orders via the Lighter tab (lines, drag, keys), pan + history, drawings (draw, move, undo, position → order, measure), order flow + collector history, book, tape, layouts + splitter, date range, reset, narrow');
   } finally {
     await browser?.close();
