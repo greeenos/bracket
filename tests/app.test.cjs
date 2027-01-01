@@ -636,6 +636,7 @@ const { EXT, CHROME } = require('./env.cjs');
     // ---- reset keeps the wallet; a narrow window keeps every bar inside ----
     await page.locator('#moreBtn').click(); await page.locator('.menu [data-a=reset]').click();
     await page.waitForFunction(() => document.querySelectorAll('.pane').length === 1 && saved.local.bxTerminal.layout === '1' && saved.local.bxTerminal.addr.length === 42);
+    await page.waitForFunction(() => document.querySelectorAll('.wl tbody tr').length > 0); // the watchlist is filled again at once
     await page.setViewportSize({ width: 900, height: 700 });
     await page.waitForTimeout(300);
     for (const sel of ['#top', '#range', '.bh']) assert(await page.$eval(sel, (e) => e.scrollWidth <= e.clientWidth + 1), `${sel} overflows when narrow`);

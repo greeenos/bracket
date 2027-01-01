@@ -1,10 +1,19 @@
+<div align="center">
+
+<img src="docs/logo.png" alt="Bracket logo" width="96">
+
 # Bracket
 
-A free trading terminal for [Lighter](https://app.lighter.xyz) perpetuals. You drag ENTRY and SL on the chart, Bracket works out the position size from the risk you allow, and the order goes out with its stop loss and take profit attached. Order flow, drawing tools and trade statistics are in the same window.
+**A free trading terminal for [Lighter](https://app.lighter.xyz) perpetuals.**<br>
+Drag ENTRY and SL on the chart. Bracket sizes the position from the risk you allow<br>and sends the order with its stop loss and take profit attached.
 
-It runs as a browser extension, a Mac app, a Windows 11 app, or a web app for your phone. No Bracket account, no subscription, no telemetry.
+[Download](https://github.com/greeenos/bracket/releases/latest) · [Install](#install) · [Order-flow data](#order-flow-history-optional) · [Keys](#keys) · [License](LICENSE)
 
-![The terminal: BTC chart with volume profile, liquidations, open interest and cumulative delta, the watchlist and the Trade panel](docs/terminal.png)
+</div>
+
+![The terminal: a BTC chart with liquidations, volume profile, open interest and cumulative delta. ENTRY, SL and TP lines are on the chart, the Trade panel with the calculated size is on the right](docs/terminal.png)
+
+Bracket runs as a browser extension, a Mac app, a Windows 11 app, or a web app for your phone. There is no Bracket account, no subscription and no telemetry.
 
 *The screenshots use real market data. The account and its trades are made up.*
 
@@ -25,6 +34,10 @@ It runs as a browser extension, a Mac app, a Windows 11 app, or a web app for yo
 - EMA, SMA, VWAP, Bollinger Bands, RSI, MACD, ATR, volume, open interest.
 - Trend lines, rays, levels, Fibonacci, rectangles, brush, text, long / short positions, measure. Drawings are saved per symbol.
 
+![Four charts on one screen: BTC, ETH, SOL and TSLA](docs/layout.png)
+
+*Four markets at once, each with its own interval and indicators: VWAP, Bollinger Bands, RSI and MACD.*
+
 **Order flow**
 - Footprint with imbalances, maximum level, filters and several colour schemes.
 - Volume profile with POC, value area and naked POCs.
@@ -32,7 +45,9 @@ It runs as a browser extension, a Mac app, a Windows 11 app, or a web app for yo
 - Cumulative delta, delta divergence, absorption, liquidations.
 - Live depth heatmap of the order book, order book panel, time & sales.
 
-![Footprint chart: volume sold and bought at each price, with delta under every candle](docs/footprint.png)
+![Footprint chart of BTC](docs/footprint.png)
+
+*Footprint: volume sold and bought at each price, a bar for the delta of each row, the busiest row framed in yellow. The volume profile is on the right.*
 
 **Discipline**
 - Maximum trades per day, maximum daily loss, a cooldown after each close, a pause after a losing streak.
@@ -45,6 +60,8 @@ It runs as a browser extension, a Mac app, a Windows 11 app, or a web app for yo
 - Why each trade closed: SL, TP or by hand.
 
 ![Trade statistics](docs/history.png)
+
+*Statistics from your account's fills on Lighter. Filter them by period, market and side.*
 
 ## Which version to use
 
@@ -63,29 +80,36 @@ The extension is the quickest to try.
 
 ## Install
 
-Get the code first: **Code → Download ZIP** and unpack it, or `git clone` this repository.
+The browser extension and the Mac app are ready to download from [Releases](https://github.com/greeenos/bracket/releases/latest). The Windows app and the phone web app are built from the code: **Code → Download ZIP**, or `git clone` this repository.
 
 ### Browser extension
 
-1. Open `chrome://extensions` (`brave://`, `vivaldi://` or `edge://extensions`).
-2. Turn on **Developer mode**.
-3. Click **Load unpacked** and pick the `extension/` folder.
-4. Open [app.lighter.xyz](https://app.lighter.xyz), log in and keep a market page open.
-5. Click the Bracket icon in the toolbar, then **Open Bracket app**.
+1. Download `Bracket-v5.1.zip` and unpack it.
+2. Open `chrome://extensions` (`brave://`, `vivaldi://` or `edge://extensions`).
+3. Turn on **Developer mode**.
+4. Click **Load unpacked** and pick the unpacked `Bracket` folder (or `extension/` in the code).
+5. Open [app.lighter.xyz](https://app.lighter.xyz), log in and keep a market page open.
+6. Click the Bracket icon in the toolbar, then **Open Bracket app**.
 
 Charts work without logging in. Orders need the Lighter tab open.
 
 ### Mac app
 
-You need Xcode's command line tools (`xcode-select --install`) and Node.js.
+Download `Bracket.dmg`, open it and drag Bracket to Applications. The app is not notarized by Apple, so macOS blocks the first start: open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+Create an API key on Lighter (Tools → API keys) and enter it in **Bracket → Lighter API Key…** (⌘K). The app asks for Touch ID or your password at every start.
+
+To build it yourself you need Xcode's command line tools (`xcode-select --install`) and Node.js:
 
 ```sh
 npm run mac     # makes dist/Bracket.app and dist/Bracket.dmg
 ```
 
-Open the DMG and drag Bracket to Applications. Create an API key on Lighter (Tools → API keys) and enter it in **Bracket → Lighter API Key…** (⌘K). The app asks for Touch ID or your password at every start. After a rebuild macOS asks once for your password before the new build can read the Keychain.
+After a rebuild macOS asks once for your password before the new build can read the Keychain.
 
 ### Windows app
+
+> **New and not yet tried on a real Windows 11 PC.** It builds, and its order checks pass on Windows. If you run it, start with a tiny size and please report what you find.
 
 You need Windows 11 with Git Bash, Python 3.13 and Inno Setup 6.
 
@@ -125,6 +149,29 @@ tailscale serve --bg --https=10459 http://127.0.0.1:8240
 ```
 
 Then put its address in **Settings → Chart → Collector address** and reload the chart. The phone web app only connects to `*.ts.net` addresses; for another domain, change `connect-src` in `web/serve.py`.
+
+#### Start with recorded data
+
+[Releases](https://github.com/greeenos/bracket/releases/latest) has a one-time snapshot from our own collector, so your charts don't start empty:
+
+| | |
+|---|---|
+| File | `lighter-orderflow-2026-12-20_2026-12-31.tar` (43 MB) |
+| Period | 20–31 December 2026, UTC. The first day is partial |
+| `fp/` | Footprint: volume bought and sold per minute and price, for the busiest markets |
+| `liq/` | Every recorded liquidation in those markets |
+| `oi/` | Open interest per minute, for every Lighter market |
+| Format | Parquet, one file per day |
+
+Unpack it before the first start of the collector:
+
+```sh
+cd server
+mkdir -p data && tar xf ~/Downloads/lighter-orderflow-2026-12-20_2026-12-31.tar -C data
+docker compose up -d --build
+```
+
+**The snapshot will not be updated.** From then on your own collector records and keeps the data, and the days between the snapshot and your first start stay empty. Price candles are not in it: Bracket loads their history from Lighter.
 
 By default it records the 12 busiest markets plus BTC, ETH and SOL. Set `MARKETS` or `TOP` in `server/compose.yml` to change that.
 
@@ -174,6 +221,7 @@ There is no framework and no build step for the extension: edit a file in `exten
 | `web/` | The phone web app and its server |
 | `win/` | The Windows app: a WebView2 window around the web app |
 | `server/` | The order-flow collector |
+| `tools/screenshots.cjs` | Takes the pictures in this README |
 
 ```sh
 npm install

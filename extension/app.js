@@ -172,7 +172,7 @@ $('#moreBtn').onclick = (e) => menu(e.currentTarget, `<button type="button" data
       if (a === 'lines') hideLines();
       if (a === 'keys') keysDialog();
       if (a === 'key') bracketKey(); // the web app (web/host.js): the key goes to your server
-      if (a === 'reset') { for (const p of panes.splice(0)) p.destroy(); active = null; state = DEFAULT(state); build(); save(); }
+      if (a === 'reset') { for (const p of panes.splice(0)) p.destroy(); active = null; state = DEFAULT(state); build(); save(); loadMarkets(); }
       if (a) mn.remove();
     };
   });
