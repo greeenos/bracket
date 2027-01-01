@@ -4,7 +4,7 @@ globalThis.LX = (() => {
   const API = 'https://mainnet.zklighter.elliot.ai/api/v1', WS = 'wss://mainnet.zklighter.elliot.ai/stream';
   // Chart timeframes Lighter serves (1w isn't one): button value -> [API resolution, seconds].
   const RES = { 1: ['1m', 60], 5: ['5m', 300], 15: ['15m', 900], 30: ['30m', 1800], 60: ['1h', 3600], 240: ['4h', 14400], 720: ['12h', 43200], '1D': ['1d', 86400] };
-  const get = (path) => fetch(API + path, { signal: AbortSignal.timeout(15e3) }).then((r) => { if (!r.ok) throw Error(`${r.status} ${path}`); return r.json(); });
+  const get = (path) => fetch(API + path, { signal: AbortSignal.timeout(15e3) }).then((r) => { if (!r.ok) throw Error(`HTTP ${r.status} ${path.split('?')[0]}`); return r.json(); });
   // A GET for a server that may be busy (the order-flow collector): up to 3 tries with 20 / 40 / 60 s to answer, 2 s then 8 s
   // apart (`wait` scales that), while alive() says the asker still wants it. null when it never answers or refuses (4xx).
   const json = async (url, alive = () => true, wait = 2000) => {
@@ -56,17 +56,19 @@ globalThis.LX = (() => {
     return out;
   }
 
+  const posOf = (p) => ({
+    sym: p.symbol, id: p.market_id, side: p.sign > 0 ? 'LONG' : 'SHORT', size: Math.abs(+p.position), entry: +p.avg_entry_price,
+    value: +p.position_value, upnl: +p.unrealized_pnl, liq: +p.liquidation_price || null, lev: +p.initial_margin_fraction > 0 ? Math.round(100 / +p.initial_margin_fraction) : null,
+  });
   // Main account of a wallet (or the account with this index): equity, free margin and the open positions.
   async function account(addr) {
     const d = await raw(typeof addr === 'number' ? `/account?by=index&value=${addr}` : `/account?by=l1_address&value=${encodeURIComponent(addr)}`);
-    const a = (d.accounts || []).sort((x, y) => +y.total_asset_value - +x.total_asset_value)[0];
+    if (!Array.isArray(d.accounts)) throw Error(d.message || 'Account unavailable');
+    const a = d.accounts.sort((x, y) => +y.total_asset_value - +x.total_asset_value)[0];
     if (!a) return null;
     return {
       index: a.index, equity: +a.total_asset_value, avail: +a.available_balance, im: +a.cross_initial_margin_requirement || 0,
-      positions: (a.positions || []).filter((p) => +p.position !== 0).map((p) => ({
-        sym: p.symbol, id: p.market_id, side: p.sign > 0 ? 'LONG' : 'SHORT', size: Math.abs(+p.position), entry: +p.avg_entry_price,
-        value: +p.position_value, upnl: +p.unrealized_pnl, liq: +p.liquidation_price || null, lev: +p.initial_margin_fraction > 0 ? Math.round(100 / +p.initial_margin_fraction) : null,
-      })),
+      positions: (a.positions || []).filter((p) => +p.position !== 0).map(posOf),
     };
   }
 
@@ -156,18 +158,30 @@ globalThis.LX = (() => {
   // carries every market several times a second (~145 KB/s, most of a phone's data).
   const stats = (id, fn) => sub(`market_stats/${id}`, (m) => { const x = m.market_stats; if (x?.symbol) fn({ [x.symbol]: { ...stat(x), at: Date.now() } }); });
 
+  // An account as it changes: fn({ positions }) with the markets that changed (size 0 = closed), fn({ equity, avail }).
+  const follow = (index, fn) => {
+    const offs = [sub(`account_all/${index}`, (m) => { const l = Object.values(m.positions || {}); if (l.length) fn({ positions: l.map(posOf) }); }),
+      sub(`user_stats/${index}`, (m) => { const x = m.stats; if (x) fn({ equity: num(x.portfolio_value), avail: num(x.available_balance) }); })];
+    return () => offs.forEach((off) => off());
+  };
+
   // An account's own fills, newest first (public). known: what an earlier call returned, only newer ones are read then.
   // shortcut: at most 10 pages (1,000 fills) a read, `more` = there are older ones; raise it when that hides trades you need.
   const fills = async (index, known = { list: [], more: false }) => {
-    const seen = new Set(known.list.map((t) => t.trade_id)), list = [];
+    const seen = new Set(known.list.map((t) => t.trade_id_str || t.trade_id)), list = [];
     let cursor = '', met = false;
     for (let i = 0; i < 10 && !met; i++) {
       const d = await get(`/trades?account_index=${index}&sort_by=timestamp&sort_dir=desc&limit=100${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
-      for (const t of d.trades || []) if (seen.has(t.trade_id)) met = true; else list.push(t);
+      if (!Array.isArray(d.trades)) throw Error(d.message || 'Trade history unavailable');
+      for (const t of d.trades) {
+        const id = t.trade_id_str || t.trade_id;
+        if (seen.has(id)) met = true;
+        else list.push(t);
+      }
       cursor = d.trades?.length === 100 ? d.next_cursor : ''; if (!cursor) break;
     }
     // Ten pages without meeting the known ones leave a hole: those are dropped rather than joined across it.
     return met ? { list: [...list, ...known.list], more: known.more } : { list, more: !!cursor };
   };
-  return { RES, markets, candles, account, fills, book, trades, stats, live, fresh, raw, json, forget: () => recent.clear() };
+  return { RES, markets, candles, account, follow, fills, book, trades, stats, live, fresh, raw, json, forget: () => recent.clear() };
 })();

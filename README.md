@@ -2,7 +2,7 @@
 
 A free trading terminal for [Lighter](https://app.lighter.xyz) perpetuals. You drag ENTRY and SL on the chart, Bracket works out the position size from the risk you allow, and the order goes out with its stop loss and take profit attached. Order flow, drawing tools and trade statistics are in the same window.
 
-It runs as a browser extension, a Mac app, or a web app for your phone. No Bracket account, no subscription, no telemetry.
+It runs as a browser extension, a Mac app, a Windows 11 app, or a web app for your phone. No Bracket account, no subscription, no telemetry.
 
 ![The terminal: BTC chart with volume profile, liquidations, open interest and cumulative delta, the watchlist and the Trade panel](docs/terminal.png)
 
@@ -16,7 +16,7 @@ It runs as a browser extension, a Mac app, or a web app for your phone. No Brack
 - ENTRY, SL and TP lines you drag on the chart, or set with keys at the cursor.
 - Size comes from risk per trade (% of balance), fees included and capped by your margin.
 - Take profit as a multiple of the risk (2R, 3R…).
-- Market orders are sized from where the live order book would fill them, and wait when the price feed is down (Mac and phone app).
+- Market orders are sized from where the live order book would fill them, and wait when the price feed is down (Mac, Windows and phone app).
 - Simulated capital: plan on any balance while orders stay off.
 
 **Charts**
@@ -28,6 +28,7 @@ It runs as a browser extension, a Mac app, or a web app for your phone. No Brack
 **Order flow**
 - Footprint with imbalances, maximum level, filters and several colour schemes.
 - Volume profile with POC, value area and naked POCs.
+- Imbalance levels, high-volume nodes and the live order book (DOM) on the chart.
 - Cumulative delta, delta divergence, absorption, liquidations.
 - Live depth heatmap of the order book, order book panel, time & sales.
 
@@ -35,25 +36,28 @@ It runs as a browser extension, a Mac app, or a web app for your phone. No Brack
 
 **Discipline**
 - Maximum trades per day, maximum daily loss, a cooldown after each close, a pause after a losing streak.
-- A lock on open trades: no adding, the trade ends at its SL or TP. In the Mac and phone app an order waiting in the book counts too.
+- A lock on open trades: no adding, the trade ends at its SL or TP. In the apps an order waiting in the book counts too.
 - Stop loss to break-even at a chosen R.
+- Fast stop loss: the app closes the trade itself just before the SL, and the SL on Lighter stays as the backup.
 
 **History**
 - Net PnL, win rate, profit factor, drawdown, and results by date, hour, weekday and time held.
+- Why each trade closed: SL, TP or by hand.
 
 ![Trade statistics](docs/history.png)
 
 ## Which version to use
 
-| | Browser extension | Mac app | Phone web app |
-|---|---|---|---|
-| Runs on | Chrome, Brave, Vivaldi, Edge | macOS 13+, Apple silicon | any phone, needs your own server |
-| Orders go through | your logged-in Lighter tab | a Lighter API key | a Lighter API key |
-| Key is stored | no key needed | macOS Keychain | on your server, encrypted with a secret only your phone holds |
-| Set leverage, close a position, cancel orders | on Lighter | ✓ | ✓ |
-| Stop to break-even | – | ✓, while the app is open | ✓, while the app is open |
-| Daily loss and losing streak rules | – | ✓ | ✓ |
-| Simulated capital | – | ✓ | ✓ |
+| | Browser extension | Mac app | Windows app | Phone web app |
+|---|---|---|---|---|
+| Runs on | Chrome, Brave, Vivaldi, Edge | macOS 13+, Apple silicon | Windows 11, x86-64 | any phone, needs your own server |
+| Orders go through | your logged-in Lighter tab | a Lighter API key | a Lighter API key | a Lighter API key |
+| Key is stored | no key needed | macOS Keychain | on your computer, encrypted for your Windows account (DPAPI) | on your server, encrypted with a secret only your phone holds |
+| Set leverage, close a position, cancel orders | on Lighter | ✓ | ✓ | ✓ |
+| Stop to break-even | – | ✓, while the app is open | ✓, while the app is open | ✓, while the app is open |
+| Daily loss and losing streak rules | – | ✓ | ✓ | ✓ |
+| Fast stop loss | – | ✓, while the app is open | ✓, while the app is open | ✓, while the app is open |
+| Simulated capital | – | ✓ | ✓ | ✓ |
 
 The extension is the quickest to try.
 
@@ -80,6 +84,19 @@ npm run mac     # makes dist/Bracket.app and dist/Bracket.dmg
 ```
 
 Open the DMG and drag Bracket to Applications. Create an API key on Lighter (Tools → API keys) and enter it in **Bracket → Lighter API Key…** (⌘K). The app asks for Touch ID or your password at every start. After a rebuild macOS asks once for your password before the new build can read the Keychain.
+
+### Windows app
+
+You need Windows 11 with Git Bash, Python 3.13 and Inno Setup 6.
+
+```sh
+pip install -r win/requirements.txt
+sh win/build.sh     # makes dist/win/Bracket-Setup.exe
+```
+
+It installs for your account only, without administrator rights. The installer is not signed, so SmartScreen warns about it: **More info → Run anyway**.
+
+Create an API key on Lighter (Tools → API keys) and add it in the **⋯** menu → **Lighter API key…**. Use a different API key index than on your other devices, because Lighter numbers the orders of each key separately. The app asks for Windows Hello at every start. Without Hello set up, it opens with your Windows account alone.
 
 ### Phone web app
 
@@ -128,13 +145,13 @@ By default it records the 12 busiest markets plus BTC, ETH and SOL. Set `MARKETS
 
 ## Know the limits
 
-- A stop loss is a limit order up to 1 % past its trigger, because Lighter refuses one too far from it. If the price jumps over that, the position stays open. The Mac and phone app say so, while they are open.
-- Lighter's servers hold your SL and TP. Break-even, daily loss and losing streak only work while the app is open.
+- A stop loss is a limit order up to 1 % past its trigger, because Lighter refuses one too far from it. If the price jumps over that, the position stays open. The apps say so, while they are open.
+- Lighter's servers hold your SL and TP. Break-even, the fast stop, daily loss and losing streak only work while the app is open.
 
 ## Your data and keys
 
 - Bracket talks to Lighter's public API, and to your own servers if you run them. Nothing else.
-- Settings, layout and drawings stay in your browser or on your Mac. Chrome may sync the extension's settings through your browser profile.
+- Settings, layout and drawings stay in your browser or on your computer. The Mac app encrypts them; the Windows app encrypts only the API key. Chrome may sync the extension's settings through your browser profile.
 - The API key is used to open and close positions, cancel orders, move a stop and set leverage. Bracket's code never calls Lighter's withdraw or transfer functions.
 - Lighter is not available everywhere. Whether you may use it where you live is up to you to check.
 
@@ -155,6 +172,7 @@ There is no framework and no build step for the extension: edit a file in `exten
 | `extension/rr-*.js`, `site-lighter.js`, `bridge.js` | What runs on Lighter's own page |
 | `mac/` | Swift shell, order engine and Lighter's signing library |
 | `web/` | The phone web app and its server |
+| `win/` | The Windows app: a WebView2 window around the web app |
 | `server/` | The order-flow collector |
 
 ```sh
@@ -162,7 +180,7 @@ npm install
 npm test
 ```
 
-The tests drive Brave or Vivaldi on a Mac. Set `BRACKET_CHROME` to the path of another Chromium browser if you have neither. No test sends a real order. GitHub runs them on every push (`.github/workflows/test.yml`).
+The tests drive Brave or Vivaldi on a Mac. Set `BRACKET_CHROME` to the path of another Chromium browser if you have neither. No test sends a real order.
 
 Bug reports and pull requests are welcome.
 

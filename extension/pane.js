@@ -47,6 +47,21 @@ function makePane(st, host) {
     }
     main.update(point(i));
   }
+  // The series title sits beside the last price and follows the axis label when other levels crowd it.
+  w.countdown = (now = Math.floor(Date.now() / 1000)) => {
+    const sec = LX.RES[st.res][1], left = sec - now % sec, pad = (n) => String(n).padStart(2, '0');
+    const time = (left >= 3600 ? pad(Math.floor(left / 3600)) + ':' : '') + pad(Math.floor(left / 60) % 60) + ':' + pad(left % 60);
+    main.applyOptions({ title: state.countdown && st.type !== 'depth' ? time : '' });
+  };
+  // bare: the footprint draws its own candles, as wide as its cells; the chart's are there but transparent.
+  let bare = false;
+  const candleColors = () => {
+    const c = cfg, t = st.type, none = 'rgba(0,0,0,0)';
+    return bare ? { upColor: none, downColor: none, borderUpColor: none, borderDownColor: none, wickUpColor: none, wickDownColor: none }
+      : t === 'footprint' ? { upColor: none, downColor: none, borderUpColor: hexA(c.chartBorderUp, 0.4), borderDownColor: hexA(c.chartBorderDown, 0.4), // an outline: the numbers are the candle
+        wickUpColor: hexA(c.chartWickUp, 0.4), wickDownColor: hexA(c.chartWickDown, 0.4) }
+      : { upColor: t === 'hollow' ? none : c.chartUp, downColor: t === 'hollow' ? c.chartBorderDown : c.chartDown, borderUpColor: c.chartBorderUp, borderDownColor: c.chartBorderDown, wickUpColor: c.chartWickUp, wickDownColor: c.chartWickDown };
+  };
   function buildMain() {
     const old = main; // removed once the new one is in: an emptied price pane would be dropped and the next pane take its place
     for (const k in lines) delete lines[k];
@@ -55,13 +70,10 @@ function makePane(st, host) {
     main = t === 'line' ? add('Line', { color: BLUE, lineWidth: 2 })
       : t === 'area' ? add('Area', { lineColor: BLUE, lineWidth: 2, topColor: 'rgba(41,98,255,.28)', bottomColor: 'rgba(41,98,255,0)' })
       : t === 'bars' ? add('Bar', { upColor: c.chartBorderUp, downColor: c.chartBorderDown })
-      : t === 'footprint' ? add('Candlestick', { upColor: 'rgba(0,0,0,0)', downColor: 'rgba(0,0,0,0)', borderUpColor: hexA(c.chartBorderUp, 0.4), borderDownColor: hexA(c.chartBorderDown, 0.4), // an outline: the numbers are the candle
-        wickUpColor: hexA(c.chartWickUp, 0.4), wickDownColor: hexA(c.chartWickDown, 0.4) })
-      : add('Candlestick', t === 'hollow'
-        ? { upColor: 'rgba(0,0,0,0)', downColor: c.chartBorderDown, borderUpColor: c.chartBorderUp, borderDownColor: c.chartBorderDown, wickUpColor: c.chartWickUp, wickDownColor: c.chartWickDown }
-        : { upColor: c.chartUp, downColor: c.chartDown, borderUpColor: c.chartBorderUp, borderDownColor: c.chartBorderDown, wickUpColor: c.chartWickUp, wickDownColor: c.chartWickDown });
+      : add('Candlestick', candleColors());
     if (old) ch.removeSeries(old); // its price lines go with it
     if (m) main.applyOptions({ priceFormat: { type: 'price', precision: m.dec, minMove: 10 ** -m.dec } });
+    if (state.countdown) w.countdown();
     if (bars.length) setMain();
     w.trade(); w.positions();
   }
@@ -140,7 +152,15 @@ function makePane(st, host) {
   function syncInds() {
     for (const id of [...indS.keys()]) if (!st.inds.some((x) => x.id === id)) dropInd(id);
     for (const ind of st.inds) if (!indS.has(ind.id)) buildInd(ind);
-    layoutScales(); calcInds(); legend(); drawnKey = '';
+    layoutScales(); calcInds(); legend(); syncBook(); drawnKey = '';
+  }
+  // The live order book, only while the DOM layer shows it.
+  let book = null, bookId = null, bookOff = null;
+  function syncBook() {
+    const id = m && st.inds.some((x) => x.type === 'book' && !off(x)) ? m.id : null;
+    if (id === bookId) return;
+    bookOff?.(); book = null; bookId = id;
+    bookOff = id == null ? null : LX.book(id, (b) => { book = b; });
   }
   // Strips whose numbers come from the order flow and the market's live stats instead of the candles.
   const FLOW_SUB = { oi: () => flow.oiSeries(bars, m?.oiUsd),
@@ -158,7 +178,7 @@ function makePane(st, host) {
   };
   w.flowInputs = () => backfill(gen); // a layer's settings changed what it needs from the server
   w.removeInd = (id) => { st.inds = st.inds.filter((x) => x.id !== id); save(); syncInds(); };
-  w.updateInd = (ind) => { buildInd(ind); save(); layoutScales(); calcInds(); legend(); drawnKey = ''; };
+  w.updateInd = (ind) => { buildInd(ind); save(); layoutScales(); calcInds(); legend(); syncBook(); drawnKey = ''; };
 
   // ---------------------------------------------------------------- legend: symbol, OHLC, one row per indicator
   function legend() {
@@ -263,6 +283,13 @@ function makePane(st, host) {
       const o = { price: be, color: '#f7931a', lineWidth: pos ? 2 : 1, lineStyle: 2, axisLabelVisible: true, title: pos ? `BE ${pos.beHit ? 'hit' : 'trigger'} 1:${+pos.beAt}` : `BE 1:${+cfg.beAt}` };
       if (lines.be) lines.be.applyOptions(o); else lines.be = main.createPriceLine(o);
     }
+    // The stop Lighter really holds for the open trade: the SL line above is only the plan for the next order.
+    if (!(pos?.sl > 0)) { if (lines.stop) { main.removePriceLine(lines.stop); delete lines.stop; } }
+    else {
+      const o = { price: pos.sl, color: cfg.slColor, lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: 'SL on Lighter' };
+      if (lines.stop) lines.stop.applyOptions(o); else lines.stop = main.createPriceLine(o);
+    }
+    w.stop = pos?.sl > 0 ? pos.sl : null;
     drawnKey = '';
   };
   const yOf = (e) => e.clientY - lwEl.getBoundingClientRect().top;
@@ -303,6 +330,7 @@ function makePane(st, host) {
   // ---------------------------------------------------------------- data
   async function load(span) {
     const g = ++gen, sec = LX.RES[st.res][1];
+    if (state.countdown) w.countdown();
     offs.forEach((x) => x()); offs = [];
     flow.reset(sec, st.sym); bars = []; ha = []; hover = null; noMore = false; moreAt = 0; moreWait = 0; main.setData([]); calcInds(); legend();
     for (const c of [under, over]) c.getContext('2d').clearRect(0, 0, c.width, c.height); // the last market's layers off at once
@@ -325,7 +353,7 @@ function makePane(st, host) {
       msg.hidden = bars.length > 0;
       if (!bars.length) msg.textContent = `No ${st.sym} candles on this timeframe yet`;
       flow.setStep(bars.at(-1)?.[4] || m.last, m.dec);
-      legend(); w.trade(); w.positions(); depthSync();
+      legend(); w.trade(); w.positions(); depthSync(); syncBook();
       offs.push(LX.trades(m.id, (list, hist) => { if (g === gen) onTrades(list, hist); }));
       flowFrom = 0; backfill(g);
     } catch (e) {
@@ -341,7 +369,7 @@ function makePane(st, host) {
   let flowFrom = 0; // the oldest second that history has been asked for (per chart load)
   async function backfill(g, from = Math.floor(Date.now() / 1000) - 240 * flow.sec, to = 0) {
     const on = flowOn(), url = cfg.flowUrl, grid = `&step=${flow.step}`;
-    const jobs = [[on.fp || on.absorb || on.sig || on.vp || w.has('cvd') || st.type === 'footprint', 'fp', grid], [on.liq || w.has('liqh'), 'liq', ''], [w.has('oi'), 'oi', '']].filter((j) => j[0]);
+    const jobs = [[on.fp || on.absorb || on.sig || on.vp || on.imbl || w.has('cvd') || st.type === 'footprint', 'fp', grid], [on.liq || w.has('liqh'), 'liq', ''], [w.has('oi'), 'oi', '']].filter((j) => j[0]);
     if (!url || !flow.step || !jobs.length) return;
     flowFrom = Math.min(flowFrom || from, from); // shortcut: a layer switched on after scrolling back gets its last 240 candles only, reload the chart for more
     // The server answers two weeks a request (flow.py): a longer range is asked for in pieces, newest first.
@@ -449,13 +477,15 @@ function makePane(st, host) {
     }
     const on = flowOn();
     if (st.type === 'footprint') on.fp ||= IND.inputs({ type: 'fp' }); // the footprint chart draws it with or without the layer
+    const own = !!on.fp && ts.options().barSpacing >= 14; // narrower, the footprint is only ticks on the chart's candles
+    if (own !== bare) { bare = own; if (main.seriesType() === 'Candlestick') main.applyOptions(candleColors()); }
     if (Object.keys(on).length) {
       const spacing = ts.options().barSpacing, lastB = bars.at(-1), lastX = ts.timeToCoordinate(lastB[0]);
       const x = (t) => { const c = ts.timeToCoordinate(t); return c ?? (lastX == null ? null : lastX + (t - lastB[0]) / flow.sec * spacing); };
       // Oscillator strips keep their own space: the layers stop where the price area ends.
       const col = Object.fromEntries(st.inds.filter((i) => defOf(i).where === 'flow').map((i) => [i.type, styleOf(i)])); // the layers' colours
       col.fp ||= IND.style({ type: 'fp' });
-      flow.draw(ux, ox, { x, y, spacing, W, H: ch.panes()[0].getHeight(), ref: lastB[4], unit: st.sym, bars, col }, on);
+      flow.draw(ux, ox, { x, y, spacing, W, H: ch.panes()[0].getHeight(), ref: lastB[4], unit: st.sym, bars, col, book: LX.live() ? book : null }, on);
     }
     placeLegends();
   };
@@ -483,10 +513,16 @@ function makePane(st, host) {
   w.active = () => w === active;
   w.setSym = (s) => { if (s === st.sym) return; st.sym = s; syncCharts(w, 'sym', s); ch.priceScale('right').applyOptions({ autoScale: true }); save(); load(); refreshTop(); paintTrade(); followActive(); followTab(); };
   w.setRes = (r, span) => { if (r === st.res && !span) return; st.res = r; syncCharts(w, 'res', r); save(); for (const ind of st.inds) if (ind.vis?.length) buildInd(ind); load(span); refreshTop(); }; // Visibility can differ per timeframe
+  // Candles wide enough for the footprint's numbers, and for the profile beside them.
+  w.fpRoom = () => {
+    const wide = OF.SIDE.includes(flowOn().fp?.shape), ts = ch.timeScale();
+    ts.applyOptions({ barSpacing: wide ? 110 : 76 });
+    if (wide) ts.scrollToPosition(1, false); else ts.scrollToRealTime(); // wide candles: one candle of empty space on the right, not several
+  };
   w.setType = (t) => {
     st.type = t; save(); buildMain(); refreshTop(); drawnKey = ''; depthSync();
     if (t !== 'footprint') return;
-    ch.timeScale().applyOptions({ barSpacing: 64 }); ch.timeScale().scrollToRealTime(); // wide enough for the numbers in each candle
+    w.fpRoom();
     backfill(gen);
   };
   w.setLog = (on) => { st.log = on; save(); ch.priceScale('right').applyOptions({ mode: on ? 1 : 0 }); };
@@ -500,7 +536,7 @@ function makePane(st, host) {
     sendTab({ type: 'mode', mode: 'limit' }); move('entry', +d.a.price.toFixed(dec)); move('sl', +d.b.price.toFixed(dec));
     toast(`Order set from the drawing: ENTRY ${f(d.a.price, dec)}, SL ${f(d.b.price, dec)}, TP ${rr}R`);
   };
-  w.destroy = () => { gen++; dv?.destroy(); offs.forEach((x) => x()); clearInterval(sync); clearInterval(slow); w.layer.destroy(); ch.remove(); el.remove(); };
+  w.destroy = () => { gen++; dv?.destroy(); bookOff?.(); offs.forEach((x) => x()); clearInterval(sync); clearInterval(slow); w.layer.destroy(); ch.remove(); el.remove(); };
   el.addEventListener('pointerdown', () => setActive(w), true);
 
   cv.style.background = cfg.chartBg;

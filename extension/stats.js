@@ -112,10 +112,10 @@ globalThis.STATS = (() => {
     return `<div class="kv">${row('Best trade', one(s.best))}${row('Worst trade', one(s.worst))}${row('Won in total', usd(s.gain))}${row('Lost in total', s.loss ? usd(-s.loss) : '0.00')}${row('Longest winning streak', s.streakWin)}${row('Longest losing streak', s.streakLoss)}`
       + `${row('Winners held', span(s.holdWin))}${row('Losers held', span(s.holdLoss))}${row('Traded volume', `${f(s.volume, 0)} USDC`)}${row('Net PnL ÷ max drawdown', s.dd ? f(s.net / s.dd, 2) : '–')}${row('System quality (SQN)', s.sqn == null ? 'from 30 trades' : f(s.sqn, 2))}</div>`;
   };
-  const trades = (list) => `<table class="tbl"><thead><tr><th>Symbol</th><th>Side</th><th>Size</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Fees</th><th>Closed</th><th>Held</th></tr></thead><tbody>${list.map((t) => {
+  const trades = (list) => `<table class="tbl"><thead><tr><th>Symbol</th><th>Side</th><th>Size</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Fees</th><th>Closed</th><th>Held</th><th>Reason</th></tr></thead><tbody>${list.map((t) => {
     const m = markets[t.sym], d = m?.dec ?? 2;
     return `<tr data-sym="${esc(t.sym)}"><td><b>${esc(t.sym)}</b></td><td class="${t.side === 'LONG' ? 'up' : 'dn'}">${t.side}</td><td>${f(t.size, m?.sizeDec ?? 4)}</td><td>${f(t.entry, d)}</td><td>${f(t.exit, d)}</td><td class="${t.pnl >= 0 ? 'up' : 'dn'}">${usd(t.pnl)}</td>`
-      + `<td>${f(t.fee, 2)}</td><td>${when(t.closedAt)}</td><td>${t.openedAt ? held(t.closedAt - t.openedAt) : '–'}</td></tr>`; }).join('')}</tbody></table>`;
+      + `<td>${f(t.fee, 2)}</td><td>${when(t.closedAt)}</td><td>${t.openedAt ? held(t.closedAt - t.openedAt) : '–'}</td><td class="${cls(t.pnl)}">${t.reason || '–'}</td></tr>`; }).join('')}</tbody></table>`;
 
   // ---- the tab
   let box, tip, src = null, note = '', more = false, drawn = '';
@@ -173,7 +173,7 @@ globalThis.STATS = (() => {
   }
   // Called on every account read: draws only when the trades, the message or the width changed.
   function paint(list, msg, cut) {
-    const key = `${list?.length}|${list?.[0]?.closedAt}|${list?.at(-1)?.closedAt}|${msg}|${cut}|${box.clientWidth}|${new Date().getDate()}|${Object.keys(markets).length}`;
+    const key = `${list?.map((t) => t.reason).join()}|${list?.length}|${list?.[0]?.closedAt}|${list?.at(-1)?.closedAt}|${msg}|${cut}|${box.clientWidth}|${new Date().getDate()}|${Object.keys(markets).length}`;
     if (key === drawn) return;
     drawn = key; src = list; note = msg; more = cut; draw();
   }

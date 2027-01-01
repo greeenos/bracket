@@ -187,15 +187,18 @@ class Trader:
         self.take(r.txHash), self.take(r.messageToSign)
         return r.txType, info, err
 
-    async def flat(self, market, close, http):
+    async def flat(self, market, close, http, keep=False):
         """The position closed (reduce-only IOC: it can never open or flip one), then the market's resting orders cancelled.
-        If the close fails nothing is cancelled, so the stop loss stays on the position."""
+        If the close fails nothing is cancelled, so the stop loss stays on the position. keep: only the close, an IOC may
+        fill in part and what is left must keep its stop loss."""
         c, done = self.cred, []
         if close:
             r = await self.send(lambda n: self.signed(self.so.SignCreateOrder(market, 0, close['base'], close['price'], int(close['isAsk']), 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, n, c['keyIndex'], c['account'])), http)
             if not r['ok']:
                 return {'ok': False, 'msg': f"position not closed: {r['msg']}"}
             done.append('position closed')
+        if keep:
+            return {'ok': bool(close), 'msg': done[0] if done else 'nothing to close'}
         try:
             orders = [o for o in await self.orders(market, http) if o.get('market_index') == market]
         except Exception as e:
@@ -217,7 +220,9 @@ class Trader:
             if err or not token:
                 raise ValueError(f'no login token ({err})')
             self.token, self.token_until = token, time.time() + 480
-        async with http.get(f"{API}/api/v1/accountActiveOrders?account_index={c['account']}&market_id={market}", headers={'Authorization': self.token}) as r:
+        path = (f"accountActiveOrders?account_index={c['account']}&market_id={market}" if market is not None
+                else f"accountInactiveOrders?account_index={c['account']}&limit=100")
+        async with http.get(f"{API}/api/v1/{path}", headers={'Authorization': self.token}) as r:
             j = await r.json(content_type=None)
         if j.get('code') != 200:
             raise ValueError(str(j.get('message') or f'HTTP {r.status}'))
@@ -266,11 +271,19 @@ class Trader:
                 tmp.replace(self.file)
                 self.cred, self.owner, self.nonce, self.token_until = {'account': c['account'], 'keyIndex': c['keyIndex']}, hashlib.sha256(secret.encode()).digest(), None, 0
                 return {'ok': True, 'msg': ''}
-            if op not in ('open', 'stop', 'be', 'lev', 'flat'):
+            if op not in ('open', 'stop', 'be', 'lev', 'flat', 'exits'):
                 return {'ok': False, 'msg': 'unknown request'}
             why = await asyncio.to_thread(self.unlock, secret)
             if why:
                 return {'ok': False, 'msg': why}
+            if op == 'exits':
+                try:
+                    orders = await self.orders(None, http)
+                    exits = {f"{o['market_index']}:{o['order_index']}": 'SL' if o['type'].startswith('stop-loss') else 'TP'
+                             for o in orders if o.get('status') == 'filled' and o['type'].startswith(('stop-loss', 'take-profit'))}
+                    return {'ok': True, 'exits': exits}
+                except Exception as e:
+                    return {'ok': False, 'msg': str(e) or type(e).__name__}
             if op == 'open':
                 o = bracket(m)
                 if not o:
@@ -280,7 +293,7 @@ class Trader:
                 f = flat(m)
                 if not f:
                     return {'ok': False, 'msg': "the close doesn't add up, nothing was sent"}
-                return await self.flat(*f, http)
+                return await self.flat(*f, http, m.get('keep') is True)
             if op == 'lev':  # Lighter itself refuses more than the market allows or what the open position's margin can't carry
                 lv = leverage(m)
                 if not lv:

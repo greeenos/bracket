@@ -1,0 +1,10 @@
+aiohttp==3.*
+cryptography==46.*
+certifi
+pywebview==6.2.1
+pythonnet==3.2.1
+winrt-runtime==4.2.1
+winrt-Windows.Foundation
+winrt-Windows.Security.Credentials.UI
+pyinstaller==6.22.3
+Pillow

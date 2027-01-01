@@ -9,7 +9,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0
 const nf = {}, f = (x, d = 2) => Number.isFinite(x) ? (nf[d] ??= new Intl.NumberFormat('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })).format(x) : '–';
 const signed = (x, d = 2) => Number.isFinite(x) ? `${x >= 0 ? '+' : '−'}${f(Math.abs(x), d)}` : '–';
 const hexA = (hex, a) => `rgba(${String(hex).slice(1).match(/../g).map((h) => parseInt(h, 16))},${a})`;
-const toast = (text) => { const d = document.createElement('div'); d.textContent = text; $('#toasts').append(d); setTimeout(() => d.remove(), 6000); };
+// tone 'up' / 'dn': news about a trade, coloured and kept longer.
+const toast = (text, tone = '') => { const d = document.createElement('div'); d.className = tone; d.textContent = text; $('#toasts').append(d); setTimeout(() => d.remove(), tone ? 15000 : 6000); };
 const uid = () => Math.random().toString(36).slice(2, 8);
 const TFS = [['1', '1m'], ['5', '5m'], ['15', '15m'], ['30', '30m'], ['60', '1h'], ['240', '4h'], ['720', '12h'], ['1D', 'D']];
 const TYPES = [['candles', 'Candles'], ['hollow', 'Hollow candles'], ['bars', 'Bars'], ['line', 'Line'], ['area', 'Area'], ['heikin', 'Heikin Ashi'], ['footprint', 'Footprint'], ['depth', 'Depth heatmap']];
@@ -22,12 +23,12 @@ let cfg = { ...RR_DEF }, markets = {}, account = null, accErr = '', state, activ
 const panes = [];
 const grid = $('#grid');
 const newInd = (type) => ({ id: uid(), type, color: PALETTE[0], ...(IND.DEFS[type].p && { p: { ...IND.DEFS[type].p } }) });
-// A chart starts with the layers that say the most: where liquidity rests (heatmap + walls), who pushes and where it
-// stopped (footprint + absorption + delta), where positions were flushed (liquidations), whether positions are being
-// opened or closed (open interest). The rest is in Indicators, off.
+// A chart starts with the layers that say the most: where liquidity rests (DOM), where the volume traded (profile, HVN),
+// who pushes and where it stopped (imbalance levels, absorption, CVD), where positions were flushed (liquidations),
+// whether positions are being opened or closed (open interest). The rest is in Indicators, off.
 const PHONE = matchMedia('(max-width:700px)').matches; // starts with the chart, a shut legend and the Trade panel only
-const paneSt = (sym, res, full) => ({ id: uid(), sym, res, type: 'candles', lgShut: PHONE, inds: (full ? ['vol', 'vp', 'liq', 'absorb', 'sig', 'oi', 'cvd'] : ['vol', 'liq']).map(newInd) });
-const DEFAULT = (old) => ({ v: 4, layout: '1', split: { x: 0.6, y: 0.55 }, panes: [{ ...paneSt('BTC', '1', true), mid: ['BTC', 1] }], // mid: Lighter's id for BTC, checked once the list is in
+const paneSt = (sym, res, full) => ({ id: uid(), sym, res, type: 'candles', lgShut: PHONE, inds: (full ? ['vol', 'vp', 'imbl', 'book', 'liq', 'absorb', 'sig', 'oi', 'cvd'] : ['vol', 'liq']).map(newInd) });
+const DEFAULT = (old) => ({ v: 5, layout: '1', split: { x: 0.6, y: 0.55 }, panes: [{ ...paneSt('BTC', '1', true), mid: ['BTC', 1] }], // mid: Lighter's id for BTC, checked once the list is in
   side: { open: PHONE ? ['trade'] : ['watch', 'trade'], w: 320 },
   bottom: { open: !PHONE, h: 190, tab: 'positions' }, watch: null, tapeMin: 0, addr: old?.addr || '', slPct: old?.slPct || 0.5 });
 let saveT;
@@ -157,19 +158,29 @@ $('#shotBtn').onclick = async () => {
   toast('Chart saved to your downloads');
 };
 $('#fullBtn').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
-$('#moreBtn').onclick = (e) => menu(e.currentTarget, `<button type="button" data-a="opt">Settings</button><button type="button" data-a="keys">Keyboard shortcuts<kbd>?</kbd></button>${globalThis.bracketKey ? '<button type="button" data-a="key">Lighter API key…</button>' : ''}${PHONE ? `<button type="button" data-a="lines">${active?.st.hideLines ? 'Show' : 'Hide'} the order lines</button>` : ''}<hr>` + '<button type="button" data-a="reset">Reset the workspace</button>'
+$('#moreBtn').onclick = (e) => menu(e.currentTarget, `<button type="button" data-a="opt">Settings</button><label class="syncrow"><input type="checkbox" data-countdown${state.countdown ? ' checked' : ''}>Countdown to candle close</label><button type="button" data-a="keys">Keyboard shortcuts<kbd>?</kbd></button>${globalThis.bracketKey ? '<button type="button" data-a="key">Lighter API key…</button>' : ''}${PHONE ? `<button type="button" data-a="lines">${active?.st.hideLines ? 'Show' : 'Hide'} the order lines</button>` : ''}<hr>` + '<button type="button" data-a="reset">Reset the workspace</button>'
   // the charting library's attribution (its logo is off on the chart: it sat on the oscillator legends)
   + '<hr><a class="attr" href="https://www.tradingview.com/" target="_blank" rel="noopener">Charts by TradingView Lightweight Charts™</a><a class="attr" href="https://www.streamlinehq.com/" target="_blank" rel="noopener">Icons by Streamline, CC BY 4.0</a>',
-  (mn) => { mn.onclick = (ev) => {
-    const a = ev.target.closest('[data-a]')?.dataset.a;
-    if (a === 'opt') chrome.runtime.openOptionsPage?.();
-    if (a === 'lines') hideLines();
-    if (a === 'keys') keysDialog();
-    if (a === 'key') bracketKey(); // the web app (web/host.js): the key goes to your server
-    if (a === 'reset') { for (const p of panes.splice(0)) p.destroy(); active = null; state = DEFAULT(state); build(); save(); }
-    if (a) mn.remove();
-  }; });
-setInterval(() => { const d = new Date(), o = -d.getTimezoneOffset() / 60; $('#clock').textContent = `${d.toLocaleTimeString([], { hour12: false })} UTC${o >= 0 ? '+' : '−'}${Math.abs(o)}`; }, 1000);
+  (mn) => {
+    $('[data-countdown]', mn).onchange = (e) => {
+      state.countdown = e.target.checked; save();
+      for (const p of panes) p.countdown();
+    };
+    mn.onclick = (ev) => {
+      const a = ev.target.closest('[data-a]')?.dataset.a;
+      if (a === 'opt') chrome.runtime.openOptionsPage?.();
+      if (a === 'lines') hideLines();
+      if (a === 'keys') keysDialog();
+      if (a === 'key') bracketKey(); // the web app (web/host.js): the key goes to your server
+      if (a === 'reset') { for (const p of panes.splice(0)) p.destroy(); active = null; state = DEFAULT(state); build(); save(); }
+      if (a) mn.remove();
+    };
+  });
+setInterval(() => {
+  if (state?.countdown) for (const p of panes) p.countdown();
+  const d = new Date(), o = -d.getTimezoneOffset() / 60;
+  $('#clock').textContent = `${d.toLocaleTimeString([], { hour12: false })} UTC${o >= 0 ? '+' : '−'}${Math.abs(o)}`;
+}, 1000);
 
 // ---------------------------------------------------------------- left rail: drawing tools
 // Grouped as TradingView's: a group shows the tool used last, the arrow at its edge opens the others. A star puts a tool on
@@ -418,6 +429,7 @@ function indSettings(p, ind) {
     }
     else if (f) ((ind.s ||= {})[t.closest('[data-pl]').dataset.pl] ||= {})[f] = f === 'hidden' ? !t.checked : f === 'color' ? value : +t.value;
     p.updateInd(ind);
+    if (k === 'shape' && OF.SIDE.includes(t.value)) p.fpRoom();
   };
   body.oninput = (e) => apply(e.target);
   dlg.onclick = (e) => {
@@ -707,7 +719,7 @@ function buildBottom() {
   $('#bToggle').innerHTML = ICON(b.open ? 'down' : 'up');
   bMax &&= b.open; bottom.classList.toggle('max', bMax); $('#bMax').setAttribute('aria-pressed', bMax);
   for (const t of bottom.querySelectorAll('.tab')) t.classList.toggle('on', b.open && t.dataset.t === b.tab);
-  if (bBuilt === b.tab) return paintBottom();
+  if (bBuilt === b.tab) { pollDone(); return paintBottom(); }
   bBuilt = b.tab;
   STATS.hide();
   if (b.tab === 'history') STATS.mount(bbody);
@@ -733,16 +745,36 @@ function buildBottom() {
   pollDone(); paintBottom();
 }
 // History tab (stats.js): the account's closed trades, worked out of its fills on Lighter (public), read while the tab is open.
-let done = null, doneAt = 0, doneBusy = false, fills;
+let done = null, doneAt = 0, doneBusy = false, fills, historyError = '';
+// Trades the app's own fast stop closed (engine.js): Lighter knows that order only as a plain close.
+let fast = [];
+chrome.storage.local.get({ bxFast: [] }, (x) => { fast = x.bxFast; });
+const closedOf = (list, i, exits) => rrRounds(list, i, exits).closed.map((t) => t.reason || !fast.some((x) => x.sym === t.sym && t.closedAt >= x.at - 2e3 && t.closedAt < x.at + 10e3) ? t : { ...t, reason: 'SL' });
 async function pollDone() {
   if (doneBusy || !account || !state.bottom.open || state.bottom.tab !== 'history' || Date.now() - doneAt < 15000) return;
   doneBusy = true; doneAt = Date.now();
   const i = account.index;
   try {
     const x = await LX.fills(i, fills?.i === i ? fills : undefined);
-    if (account?.index === i) { fills = { i, ...x }; done = rrRounds(x.list, i).closed; paintBottom(); } else doneAt = 0; // another wallet was set meanwhile
-  } catch {} // asked again in 15 s
-  doneBusy = false;
+    if (account?.index !== i) return;
+    fills = { i, ...x, exits: fills?.i === i ? fills.exits : undefined }; historyError = '';
+    done = closedOf(x.list, i, fills.exits);
+    paintBottom();
+    if (done.length && tab.state.acct === i && globalThis.webkit?.messageHandlers?.trade) {
+      const r = await webkit.messageHandlers.trade.postMessage({ op: 'exits' });
+      if (account?.index !== i || tab.state.acct !== i) return;
+      if (r.ok) {
+        fills.exits = { ...fills.exits, ...r.exits };
+        done = closedOf(x.list, i, fills.exits);
+      } else historyError = 'Exit reasons unavailable';
+    }
+  } catch (e) {
+    if (account?.index === i) historyError = `History update failed · ${e.message || e}`;
+  } finally {
+    doneBusy = false;
+    if (account?.index !== i) doneAt = 0;
+    paintBottom();
+  }
 }
 const held = (ms) => {
   const m = Math.round(ms / 60e3);
@@ -752,11 +784,13 @@ function paintBottom() {
   const ps = account?.positions || [], sum = ps.reduce((a, p) => a + p.upnl, 0), eq = account?.equity;
   $('#posN').textContent = ps.length ? ps.length : '';
   const bsum = eq != null ? `Equity <span style="color:var(--fg)">${f(eq, 2)}</span>${ps.length ? ` · uPnL <span class="${sum >= 0 ? 'up' : 'dn'}">${signed(sum, 2)}</span>` : ''} USDT` : '', bs = $('#bsum');
-  if (bs.innerHTML !== bsum) bs.innerHTML = bsum;
+  const warning = accErr || (state.bottom.tab === 'history' && historyError);
+  const summary = warning ? `<span class="dn">${esc(warning)} · retrying…</span>` : bsum;
+  if (bs.innerHTML !== summary) bs.innerHTML = summary;
   if (!state.bottom.open) return;
   if (bBuilt === 'history') {
     STATS.paint(done, !state.addr ? 'Add your Lighter wallet address in the Account tab to see your trades.'
-      : accErr ? `Couldn't read the account: ${accErr}` : done ? 'No closed trades on this account yet.' : 'Loading…', !!fills?.more);
+      : accErr ? `Couldn't read the account: ${accErr}` : historyError || (done ? 'No closed trades on this account yet.' : 'Loading…'), !!fills?.more);
     return;
   }
   if (bBuilt === 'positions') {
@@ -800,6 +834,64 @@ bottom.querySelector('.rsz').addEventListener('pointerdown', (e) => {
   el.addEventListener('pointermove', move);
   el.addEventListener('pointerup', () => { el.removeEventListener('pointermove', move); save(); }, { once: true });
 });
+// The account as Lighter pushes it; the 3 s read below stays as the fallback for a dropped socket.
+let accOff = null, accOf = null, accPush = 0, moneyAt = 0, accDraw = 0;
+const drawAccount = () => { accDraw ||= setTimeout(() => { accDraw = 0; for (const p of panes) p.positions(); paintBottom(); }, 16); }; // once a frame at most
+function followAccount() {
+  const i = account?.index ?? null;
+  if (i === accOf) return;
+  accOff?.(); accOf = i;
+  accOff = i == null ? null : LX.follow(i, ({ positions, ...money }) => {
+    if (account?.index !== i) return;
+    if (positions) {
+      accPush = Date.now();
+      setPositions([...account.positions.filter((p) => !positions.some((n) => n.id === p.id)), ...positions.filter((p) => p.size)]);
+    } else moneyAt = Date.now();
+    for (const k in money) if (money[k] !== undefined) account[k] = money[k];
+    drawAccount();
+  });
+}
+// A new mark price: PnL and equity move with it at once, between Lighter's own account messages.
+function markPositions(sym) {
+  const p = account?.positions.find((x) => x.sym === sym), mark = markets[sym]?.mark;
+  if (!p || !(mark > 0)) return;
+  const upnl = (mark - p.entry) * p.size * (p.side === 'LONG' ? 1 : -1);
+  account.equity += upnl - p.upnl; p.upnl = upnl; p.value = mark * p.size;
+  drawAccount();
+}
+function setPositions(next) {
+  const id = (p) => `${p.id}:${p.side}`, was = account.positions, gone = was.filter((p) => !next.some((n) => id(n) === id(p))), since = account.at;
+  for (const p of next) { // a live mark is newer than the PnL in the message; a dead feed's isn't
+    const m = markets[p.sym];
+    if (m?.mark > 0 && LX.fresh(m.at)) { p.upnl = (m.mark - p.entry) * p.size * (p.side === 'LONG' ? 1 : -1); p.value = m.mark * p.size; }
+  }
+  account.positions = next; account.at = Date.now();
+  if (!gone.length && next.length === was.length) return;
+  doneAt = 0; LX.forget(); sendTab({ type: 'account' }); syncStats(); pollDone();
+  for (const p of gone) tellClosed(p, account.index, since);
+}
+// Why a position is gone: its closing fill, matched to the order that made it (the app's key reads that; without it, no reason).
+const toldClosed = new Set();
+async function tellClosed(p, i, since) {
+  let t, why;
+  for (const wait of [0, 700, 1500, 3000]) { // Lighter lists the fill and the finished order a moment later
+    await new Promise((r) => setTimeout(r, wait));
+    try {
+      const x = await LX.fills(i, fills?.i === i ? fills : undefined), find = (exits) => closedOf(x.list, i, exits).find((c) => c.sym === p.sym && c.side === p.side && c.closedAt > since - 60e3);
+      t = find();
+      if (!t) continue;
+      if (tab.state.acct !== i || !globalThis.webkit?.messageHandlers?.trade) break;
+      const r = await webkit.messageHandlers.trade.postMessage({ op: 'exits' });
+      why = r.ok ? find(r.exits).reason : undefined;
+      if (why) break;
+    } catch {} // tried again
+  }
+  const key = `${p.sym}:${t?.closedAt ?? since}`;
+  if (toldClosed.has(key)) return;
+  toldClosed.add(key);
+  const what = why === 'SL' ? 'stop loss hit' : why === 'TP' ? 'take profit hit' : 'position closed';
+  toast(`${p.sym} ${p.side}: ${what}${t ? ` at ${f(t.exit, markets[p.sym]?.dec ?? 2)} · ${signed(t.pnl, 2)} USDT` : ''}`, (t ? t.pnl : p.upnl) >= 0 ? 'up' : 'dn');
+}
 // Every 3 s while a wallet is set.
 let accT, accBusy = false;
 async function pollAccount() {
@@ -807,10 +899,24 @@ async function pollAccount() {
   accBusy = true; clearTimeout(accT);
   if (state.addr) {
     // The API key's own account where the app knows it (Mac / phone), so the engine's read of it is shared.
-    try { account = await LX.account(tab.state.acct ?? state.addr); accErr = account ? '' : 'no Lighter account for this address'; } catch (e) { accErr = e.message || String(e); }
+    const id = tab.state.acct ?? state.addr, t0 = Date.now();
+    try {
+      const next = await LX.account(id);
+      if (id === (tab.state.acct ?? state.addr)) {
+        if (!next || next.index !== account?.index) {
+          if (next?.index !== account?.index) { done = fills = null; historyError = ''; doneAt = 0; }
+          account = next && { ...next, at: t0 };
+        } else if (accPush < t0 - 2500) { // else a push is newer than this answer (LX.raw may be 2.5 s old)
+          const { positions, ...rest } = next;
+          if (Date.now() - moneyAt < 10e3) { delete rest.equity; delete rest.avail; } // pushed: newer than this read
+          Object.assign(account, rest); setPositions(positions);
+        }
+        accErr = account ? '' : 'no Lighter account for this address';
+      }
+    } catch (e) { accErr = e.message || String(e); }
     accT = setTimeout(pollAccount, 3000);
   } else account = null;
-  accBusy = false;
+  accBusy = false; followAccount();
   for (const p of panes) p.positions();
   pollDone(); paintBottom();
 }
@@ -862,6 +968,8 @@ function onTabEvent(m) {
     if (m.ok) for (const d of [0, 400, 1200]) setTimeout(() => { LX.forget(); pollAccount(); }, d);
     return;
   }
+  if (m.kind === 'fast') { fast = [...fast, { sym: m.sym, at: m.at }].slice(-200); chrome.storage.local.set({ bxFast: fast }); return; }
+  if (m.kind === 'note') return toast(m.text, 'up');
   if (m.kind === 'toast') return toast(`Lighter: ${m.text}`);
   if (m.kind === 'modal') modal(m);
 }
@@ -1014,7 +1122,7 @@ const statOffs = new Map();
 function syncStats() {
   const want = new Set([...(state?.watch || []), ...panes.map((p) => p.st.sym), tab.state.symbol, ...(tab.state.openSyms || []), ...(account?.positions || []).map((p) => p.sym)].filter((x) => markets[x]));
   for (const [x, off] of statOffs) if (!want.has(x)) { off(); statOffs.delete(x); }
-  for (const x of want) if (!statOffs.has(x)) statOffs.set(x, LX.stats(markets[x].id, (upd) => { for (const [k, v] of Object.entries(upd)) Object.assign(markets[k], v); statsDirty = true; }));
+  for (const x of want) if (!statOffs.has(x)) statOffs.set(x, LX.stats(markets[x].id, (upd) => { for (const [k, v] of Object.entries(upd)) Object.assign(markets[k], v); statsDirty = true; markPositions(x); }));
 }
 setInterval(syncStats, 2000);
 setInterval(() => { if (statsDirty) { statsDirty = false; sidePanels.get('watch')?.paint(); if ($('#symDlg').open && document.activeElement !== $('#symQ')) paintSymbols(); } }, 1000);
@@ -1049,6 +1157,11 @@ chrome.storage.sync.get(RR_DEF, (c) => {
     state = bxTerminal?.v >= 2 && bxTerminal.panes?.length ? bxTerminal : DEFAULT();
     Object.assign(markets, bxMarkets);
     for (const p of state.panes) p.inds = p.inds.filter((x) => IND.DEFS[x.type]); // layers that were removed
+    if (state.v < 5) { // the order-flow tools of 2026-12-28, put once on the chart in use
+      const p = state.panes.find((x) => x.id === state.active) || state.panes[0];
+      for (const type of ['vp', 'imbl', 'absorb', 'book']) if (!p.inds.some((x) => x.type === type)) p.inds.push(newInd(type));
+      state.v = 5; save();
+    }
     loadMarkets();
     await DR.load();
     build(); pollAccount(); connectTab();

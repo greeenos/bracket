@@ -74,9 +74,9 @@ globalThis.rrLossStreak = (closed, unit) => {
 // An account's fills (Lighter's public /trades?account_index=) as trades: one per position, from flat to flat.
 // closed: newest first, { sym, side, size, entry, exit, pnl (USD, fees off), fee, openedAt, closedAt }; open: the ones
 // still running (size, cost, got = what has been closed of them so far). openedAt 0 = it began before these fills.
-globalThis.rrRounds = (fills, acc) => {
+globalThis.rrRounds = (fills, acc, exits = {}) => {
   const run = {}, closed = [], start = (t, side, openedAt) => ({ sym: t.market_symbol, side, size: 0, cost: 0, got: 0, pnl: 0, fee: 0, openedAt });
-  for (const t of [...fills].sort((a, b) => a.timestamp - b.timestamp)) {
+  for (const t of [...fills].sort((a, b) => a.timestamp - b.timestamp || a.trade_id - b.trade_id)) {
     const sell = t.ask_account_id === acc, r = sell === t.is_maker_ask ? 'maker' : 'taker', k = t.market_id;
     const before = +t[`${r}_position_size_before`] || 0, size = +t.size, after = +(before + (sell ? -size : size)).toFixed(9);
     const o = run[k] ||= start(t, (before || after) > 0 ? 'LONG' : 'SHORT', before ? 0 : t.timestamp);
@@ -88,7 +88,10 @@ globalThis.rrRounds = (fills, acc) => {
     o.fee += fee; o.pnl -= fee;
     if (before && after * before <= 0) { // flat, or through flat to the other side
       const { cost, got, ...x } = o;
-      closed.unshift({ ...x, entry: cost / o.size, exit: got / o.size, closedAt: t.timestamp }); delete run[k];
+      // Order indices can exceed JS integer precision. Only label the order that actually closed the position.
+      const key = sell ? 'ask_id' : 'bid_id', id = t[key + '_str'] || (Number.isSafeInteger(t[key]) ? t[key] : null);
+      const reason = exits[`${k}:${id}`];
+      closed.unshift({ ...x, reason, entry: cost / o.size, exit: got / o.size, closedAt: t.timestamp }); delete run[k];
       if (after) run[k] = start(t, after > 0 ? 'LONG' : 'SHORT', t.timestamp);
     }
   }

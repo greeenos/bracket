@@ -56,7 +56,7 @@ async def main():
         for bad in ({'account': 'x', 'keyIndex': 4, 'key': key}, {'account': 1, 'keyIndex': 999, 'key': key}, {'account': 1, 'keyIndex': 4, 'key': 'not hex'}):
             assert (await ask({'op': 'key', **bad}))[1]['ok'] is False and not file.exists()
         assert (await ask({'op': 'key', 'account': 1, 'keyIndex': 4, 'key': key}))[1] == {'ok': True, 'msg': ''}
-        assert key not in file.read_text() and oct(file.stat().st_mode)[-3:] == '600'
+        assert key not in file.read_text() and (os.name == 'nt' or oct(file.stat().st_mode)[-3:] == '600')
         assert (await ask({'op': 'status'}))[1] == {'ready': True, 'account': 1, 'msg': ''}
         assert (await ask({'op': 'open', **LONG}))[1]['msg'] == 'self-check: would sign, nothing is sent'
         assert "doesn't add up" in (await ask({'op': 'open', **LONG, 'isAsk': True}))[1]['msg']
@@ -70,6 +70,10 @@ async def main():
             return book
         t.orders = held
         sl = {'market_index': 1, 'order_index': 9001, 'type': 'stop-loss-limit', 'reduce_only': True, 'is_ask': True, 'trigger_price': '46765.0', 'price': '46297.3', 'base_price': 462973, 'base_size': 0, 'order_version': 2}
+        book = [{**sl, 'status': 'filled'}, {**sl, 'order_index': 9002, 'status': 'canceled-oco'},
+                {**sl, 'order_index': 9003, 'status': 'filled', 'type': 'take-profit-limit'}]
+        assert (await ask({'op': 'exits'}))[1] == {'ok': True, 'exits': {'1:9001': 'SL', '1:9003': 'TP'}}
+        assert not (await ask({'op': 'exits'}, secret=B))[1]['ok']
         book = [sl, {**sl, 'order_index': 9002, 'type': 'take-profit-limit', 'trigger_price': '47470.0'}, {**sl, 'order_index': 9003, 'market_index': 0}, {**sl, 'order_index': 9004, 'type': 'limit', 'reduce_only': False}]
         assert serve.the_stop(book, 1)[0]['ticks'] == 467650 and serve.the_stop(book, 5) == (None, '')
         assert (await ask({'op': 'stop', 'market': 1}))[1] == {'ok': True, 'sl': 46765.0} and (await ask({'op': 'stop', 'market': 5}))[1] == {'ok': True, 'sl': None}
@@ -85,6 +89,7 @@ async def main():
         assert 'would sign' in (await ask({'op': 'be', 'market': 1, 'trigger': 469765, 'price': 474463}))[1]['msg'] and 'towards profit' in (await ask({'op': 'be', 'market': 1, 'trigger': 472400, 'price': 477124}))[1]['msg']
         # flat: the close is a reduce-only IOC order; when it isn't taken (here: dry) nothing is cancelled
         assert (await ask({'op': 'flat', 'market': 1, 'close': {'base': 10, 'isAsk': True, 'price': 460000}}))[1]['msg'] == 'position not closed: self-check: would sign, nothing is sent'
+        assert (await ask({'op': 'flat', 'market': 1, 'keep': True}))[1] == {'ok': False, 'msg': 'nothing to close'}  # keep: no order is ever cancelled
         assert (await ask({'op': 'flat', 'market': 1}))[1]['msg'] == '0 of 1 orders cancelled (self-check: would sign, nothing is sent)'
         assert "doesn't add up" in (await ask({'op': 'flat', 'market': 1, 'close': {'base': 0, 'isAsk': True, 'price': 1}}))[1]['msg']
         info = json.loads(t.signed(so.SignCreateOrder(1, 0, 10, 460000, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 7, 4, 1))[1])

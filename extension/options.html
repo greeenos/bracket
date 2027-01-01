@@ -114,6 +114,8 @@
     <section data-sec="manage"><h2>Open trade</h2><p class="lead">What happens while a position is open.</p>
       <div class="group">
         <label class="row"><span><b>Lock open trades</b><small>No adding, no manual close, TP/SL stay as set – it ends at SL or TP</small></span><input id="tradeLock" type="checkbox"></label>
+        <label class="row" data-app><span><b>Fast stop loss</b><small>Bracket closes the trade itself just before the SL, while it is open. The SL on Lighter stays as the backup</small></span><input id="fastSl" type="checkbox"></label>
+        <label class="row" data-app><span><b>…this much before the SL</b><small>% of the price</small></span><input id="slEarly" type="number" step="0.01" min="0" max="1"></label>
         <label class="row" data-app><span><b>SL to break-even at</b><small>R multiple (5 = 1:5), net of fees · 0 = off · needs a TP beyond it</small></span><input id="beAt" type="number" step="0.5" min="0"></label>
         <label class="row" data-app><span><b>…plus profit locked</b><small>R kept when the SL moves</small></span><input id="beLock" type="number" step="0.05" min="0.01"></label>
       </div></section>

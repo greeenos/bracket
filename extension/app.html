@@ -326,8 +326,10 @@
   .cpick input[type=range]{flex:1;accent-color:var(--fg)}.cpick output{width:34px;text-align:right;color:var(--fg)}
   #tmodal .body{padding:0 16px 16px}#tmodal pre{white-space:pre-wrap;font:inherit;color:var(--mute);margin:0 0 14px}
   #tmodal .btns{display:flex;gap:8px;flex-wrap:wrap}#tmodal .btn{margin:0}
-  #toasts{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none}
-  #toasts div{background:#2a2e39;color:#fff;padding:8px 14px;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.5);max-width:80vw}
+  #toasts{position:fixed;right:16px;bottom:16px;z-index:60;display:flex;flex-direction:column;gap:6px;align-items:flex-end;pointer-events:none}
+  #toasts div{background:#2a2e39;color:#fff;padding:8px 14px;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.5);max-width:min(420px,calc(100vw - 32px))}
+  #toasts .up{background:#0b5f56}
+  #toasts .dn{background:#8f2430}
   @media (max-width:1000px){ #tfs .tb[data-res]:not(.on):nth-child(n+6){display:none} .brand span{display:none} #conn span{display:none} }
   /* The API key form of the web app (web/host.js). */
   .keyf{display:flex;flex-direction:column;gap:10px;padding:2px 16px 16px;overflow-y:auto}
@@ -343,6 +345,7 @@
   /* A phone: one column. The chart on top, the open panels under it, the panel switch as a tab bar at the bottom.
      The drawing rail and the multi-chart layout stay on the desktop. */
   @media (max-width:700px){
+    #toasts{bottom:calc(72px + env(safe-area-inset-bottom))} /* above the panel bar */
     body{overscroll-behavior:none;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
     #app{grid-template:44px minmax(0,1fr) auto auto/minmax(0,1fr);gap:2px;padding:env(safe-area-inset-top) 0 0}
     #top,#center,#side,#rrail{grid-column:1;border-radius:0}

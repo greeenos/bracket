@@ -117,12 +117,12 @@ final class Lighter {
   // The market's one resting reduce-only stop-loss order, from Lighter's own list of the account's orders (private, so
   // read with a 10-minute token the signer makes from the key). (nil, nil) = there is none; (nil, why) = not readable.
   func stop(_ market: Int64) -> (Stop?, String?) {
-    let (orders, why) = active(market)
+    let (orders, why) = orders(market)
     guard let orders else { return (nil, why) }
     return Lighter.theStop(orders, market)
   }
-  // The account's resting orders in one market, or why they can't be read.
-  func active(_ market: Int64) -> ([[String: Any]]?, String?) {
+  // One market's active orders, or the latest completed orders for matching fills in History.
+  func orders(_ market: Int64?) -> ([[String: Any]]?, String?) {
     guard let c = cred else { return (nil, "no API key loaded") }
     let now = Date().timeIntervalSince1970
     if now > tokenUntil {
@@ -130,7 +130,8 @@ final class Lighter {
       guard err == nil, let t, !t.isEmpty else { return (nil, "no login token (\(err ?? "empty"))") }
       token = t; tokenUntil = now + 480
     }
-    let (status, j) = request("/api/v1/accountActiveOrders?account_index=\(c.account)&market_id=\(market)", auth: token)
+    let path = market.map { "accountActiveOrders?account_index=\(c.account)&market_id=\($0)" } ?? "accountInactiveOrders?account_index=\(c.account)&limit=100"
+    let (status, j) = request("/api/v1/" + path, auth: token)
     guard (j["code"] as? NSNumber)?.intValue == 200 else { return (nil, status == 0 ? "no answer from Lighter" : "\(j["message"] ?? "HTTP \(status)")") }
     return (j["orders"] as? [[String: Any]] ?? [], nil)
   }
@@ -180,7 +181,8 @@ final class Lighter {
   }
   // Flat in one market: the position closed (reduce-only IOC, so it can never open or flip one), then its resting orders
   // cancelled. If the close fails nothing is cancelled: the stop loss stays on the position.
-  func flat(_ market: Int64, _ close: (base: Int64, isAsk: Bool, price: Int32)?) -> (Bool, String) {
+  // keep: only the close. An IOC may fill in part, and what is left must keep its stop loss on Lighter.
+  func flat(_ market: Int64, _ close: (base: Int64, isAsk: Bool, price: Int32)?, keep: Bool) -> (Bool, String) {
     var done: [String] = []
     if let x = close {
       let (ok, msg) = send { n, c in
@@ -191,7 +193,8 @@ final class Lighter {
       guard ok else { return (false, "position not closed: \(msg)") }
       done.append("position closed")
     }
-    let (orders, why) = active(market)
+    if keep { return (close != nil, done.first ?? "nothing to close") }
+    let (orders, why) = orders(market)
     guard let orders else { return (close != nil, (done + ["orders not read: \(why ?? "")"]).joined(separator: " · ")) }
     var failed: [String] = []
     for o in orders.filter({ ($0["market_index"] as? NSNumber)?.int64Value == market }) {
@@ -393,18 +396,31 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKURLSchemeH
       return reply(["ready": ready, "account": cred.map { NSNumber(value: $0.account) } ?? NSNull(),
         "msg": ready ? "" : keyNote.isEmpty ? (cred == nil ? "Add your Lighter API key: menu Bracket → Lighter API Key…" : "Checking your Lighter API key…") : keyNote] as [String: Any], nil)
     }
-    guard let op = b["op"] as? String, ["open", "stop", "be", "lev", "flat"].contains(op) else { return reply(nil, "unknown") }
+    guard let op = b["op"] as? String, ["open", "stop", "be", "lev", "flat", "exits"].contains(op) else { return reply(nil, "unknown") }
     guard !testing else { return reply(["ok": false, "msg": op == "open" ? "self-check: \(bracket(b) == nil ? "refused" : "would sign"), nothing is sent"
       : op == "lev" ? "self-check: \(Lighter.lev(b) == nil ? "refused" : "would sign"), nothing is sent"
       : op == "flat" ? "self-check: \(Lighter.flat(b) == nil ? "refused" : "would close / cancel"), nothing is sent" : "self-check: the stop isn't read or moved"], nil) }
     guard ready else { return reply(["ok": false, "msg": "no working Lighter API key"], nil) }
+    if op == "exits" {
+      return lighter.queue.async {
+        let (orders, why) = self.lighter.orders(nil)
+        var exits: [String: String] = [:]
+        for o in orders ?? [] {
+          guard let market = o["market_index"] as? NSNumber, let id = o["order_index"] as? NSNumber,
+                let type = o["type"] as? String, o["status"] as? String == "filled" else { continue }
+          if type.hasPrefix("stop-loss") { exits["\(market):\(id)"] = "SL" }
+          if type.hasPrefix("take-profit") { exits["\(market):\(id)"] = "TP" }
+        }
+        DispatchQueue.main.async { reply(["ok": why == nil, "exits": exits, "msg": why ?? ""], nil) }
+      }
+    }
     // lev: the market's leverage, whole x from 1 to 1000, margin mode kept as it is (0 cross, 1 isolated). Lighter itself
     // refuses more than the market allows or a change the open position's margin can't carry.
     // flat: close the market's position (when the page sends one) and cancel its resting orders.
     if op == "flat" {
       guard let f = Lighter.flat(b) else { return reply(["ok": false, "msg": "the close doesn't add up, nothing was sent"], nil) }
       return lighter.queue.async {
-        let (ok, msg) = self.lighter.flat(f.0, f.1)
+        let (ok, msg) = self.lighter.flat(f.0, f.1, keep: b["keep"] as? Bool == true)
         DispatchQueue.main.async { reply(["ok": ok, "msg": msg], nil) }
       }
     }

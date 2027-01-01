@@ -36,9 +36,9 @@ assert.equal(k.fp.size, 1500); assert.ok(k.fp.has(MIN)); // the oldest go first
 
 // ---- every layer draws (a canvas that swallows the calls)
 const ctx = () => new Proxy({}, { get: (_, k) => k === 'measureText' ? () => ({ width: 40 }) : /^create/.test(k) ? () => ({ addColorStop() {} }) : () => {}, set: () => true });
-const types = ['fp', 'vp', 'liq', 'absorb', 'sig'], g = h;
+const types = ['fp', 'vp', 'liq', 'absorb', 'sig', 'imbl', 'book'], g = h, live = { asks: new Map([[47005, 2], [47010, 5]]), bids: new Map([[46995, 3]]) };
 g.liqs = [{ t: T, price: 47000, usd: 9000, buy: true }];
-g.draw(ctx(), ctx(), { ...view, col: Object.fromEntries(types.map((type) => [type, IND.style({ type, color: '#fff' })])) },
+g.draw(ctx(), ctx(), { ...view, book: live, col: Object.fromEntries(types.map((type) => [type, IND.style({ type, color: '#fff' })])) },
   Object.fromEntries(types.map((type) => [type, IND.DEFS[type].p || true])));
 g.draw(ctx(), ctx(), { ...view, spacing: 60, half: 30, col: { fp: IND.style({ type: 'fp' }) } }, { fp: true }); // the footprint's numbers
 
@@ -71,6 +71,22 @@ for (const mode of ['ba', 'delta', 'vol', 'hist', 'prof']) for (const paint of [
   g.draw(ctx(), ctx(), { ...view, spacing: 60, half: 30, col: { fp: IND.style({ type: 'fp' }) } }, { fp: { ...IND.DEFS.fp.p, mode, paint } });
 for (const range of ['visible', 'day']) for (const kind of ['ba', 'vol', 'delta'])
   g.draw(ctx(), ctx(), { ...view, col: { vp: IND.style({ type: 'vp' }) } }, { vp: { ...IND.DEFS.vp.p, range, kind } });
+// numbers + delta profile: the bar beside the numbers is as long as the row's volume, in the colour of the side that won;
+// the busiest row and an edge row where both sides traded are framed, an edge with one side only isn't
+{
+  const s = new OF.Flow(); s.reset(60, 'BTC'); s.step = 5;
+  s.fp.set(MIN, new Map([[9400, [0, 4]], [9399, [2, 6]], [9398, [10, 6]], [9397, [1, 1]]]));
+  const rects = [], frames = [], words = [], c = { set() {} };
+  const rec = new Proxy(c, { get: (o, k) => k === 'fillRect' ? (...a) => rects.push([o.fillStyle, ...a]) : k === 'strokeRect' ? (...a) => frames.push(a[1]) : k === 'fillText' ? (t) => words.push(t) : o[k] ?? (() => {}), set: (o, k, v) => { o[k] = v; return true; } });
+  s.draw(ctx(), rec, { x: () => 100, y: (p) => (47010 - p) * 4, W: 400, H: 400, half: 55, spacing: 110, ref: 47000, bars: [[MIN, 46985, 47004, 46985, 47000, 1]], col: { fp: IND.style({ type: 'fp' }) } },
+    { fp: { ...IND.DEFS.fp.p, shape: 'split', stats: false, delta: false, stack: 0 } });
+  const bars2 = rects.filter((r) => /,\.85\)$/.test(r[0])), len = bars2.map((r) => r[3] / bars2[2][3]);
+  assert.deepEqual(len, [4 / 16, 8 / 16, 1, 2 / 16]);
+  assert.deepEqual(bars2.map((r) => r[0].startsWith(`rgba(${OF.rgb('#f87171')}`)), [false, false, true, false]);
+  assert.equal(new Set(bars2.map((r) => r[1])).size, 1); // all from the same edge
+  assert.deepEqual(bars2.map((r) => r[2] + r[4] / 2), [40, 60, 80, 100]); // each bar centred on its own price: 47000, 46995, …
+  assert.equal(frames.length, 2); assert.ok(!words.includes('×')); assert.equal(words.length, 8);
+}
 console.log('ok: order flow (trades, liquidations, history, absorption, clusters, profile, CVD, drawing)');
 
 // ---- delta divergence on hand-made candles; step 5 at 47000, rows = price / 5
@@ -104,3 +120,33 @@ console.log('ok: order flow (trades, liquidations, history, absorption, clusters
   assert.deepEqual([...q.imbalances(m, 300, 0, 0, true).keys()], [11]); // nothing on the other side doesn't count
   assert.deepEqual(IND.inputs({ type: 'fp', p: { mode: 'hist' } }).shape, 'baprof');
 }
+
+// ---- imbalance levels: a candle's stacked imbalances with the winning side's volume, worked out again after a trade in it;
+// the band ends at the candle that trades through it. High-volume nodes: both humps of a profile. DOM: bars from the right edge.
+{
+  const s = new OF.Flow(); s.reset(60, 'BTC'); s.setStep(47000, 1);
+  s.fp.set(MIN, new Map([[9400, [2, 2]], [9401, [5, 30]], [9402, [5, 30]], [9403, [5, 30]]]));
+  const p = IND.DEFS.imbl.p;
+  assert.deepEqual(s.levels(p), [{ t: MIN, lo: 9401, hi: 9403, buy: true, vol: 90 }]);
+  s.addTrades([tr(T + 5, 47010, 47010 * 10, true)]); // 10 more bought at row 9402
+  assert.equal(s.levels(p)[0].vol, 100);
+  assert.deepEqual(s.levels({ ...p, stack: 4 }), []);
+
+  const rects = [], words = [], c = {};
+  const rec = new Proxy(c, { get: (o, k) => k === 'fillRect' ? (...a) => rects.push([o.fillStyle, ...a]) : k === 'fillText' ? (t) => words.push(t) : k === 'measureText' ? () => ({ width: 40 }) : o[k] ?? (() => {}), set: (o, k, v) => { o[k] = v; return true; } });
+  const bars = [[MIN, 47000, 47015, 47000, 47015, 1], [MIN + 60, 47015, 47030, 47014, 47020, 1], [MIN + 120, 47020, 47020, 47000, 47005, 1]];
+  const vw = { x: (t) => 50 + (t - MIN) / 60 * 100, y: (p) => (47050 - p) * 4, W: 400, H: 400, half: 5, spacing: 10, ref: 47000, bars };
+  s.draw(ctx(), rec, { ...vw, col: { imbl: IND.style({ type: 'imbl' }) } }, { imbl: p });
+  assert.deepEqual(rects[0].slice(1), [55, 130, 190, 60]); // from its candle to the left edge of the third one
+  assert.deepEqual(words, ['3× | 100']);
+
+  rects.length = 0;
+  const book = { asks: new Map([[47005, 2], [47010, 8], [60000, 99]]), bids: new Map([[46995, 4]]) }, on = { book: { width: 10 } }, col = { book: IND.style({ type: 'book' }) };
+  s.draw(rec, ctx(), { ...vw, col, book }, on);
+  assert.deepEqual(rects.map((r) => [r[1], r[3]]), [[390, 10], [360, 40], [380, 20]]); // against the biggest on screen: 60000 is off it
+  rects.length = 0; s.draw(rec, ctx(), { ...vw, col, book: null }, on); assert.equal(rects.length, 0); // no live book, no bars
+
+  const hump = (r, at) => 100 * Math.exp(-((r - at) ** 2) / 50), prof = new Map(Array.from({ length: 101 }, (_, r) => [r, [hump(r, 25), hump(r, 75) * 0.7]]));
+  assert.deepEqual(s.nodes(prof, 50), [25, 75]); assert.deepEqual(s.nodes(prof, 80), [25]); assert.deepEqual(s.nodes(new Map(), 50), []);
+}
+console.log('ok: imbalance levels, high-volume nodes, DOM');

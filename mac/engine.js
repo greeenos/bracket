@@ -101,20 +101,62 @@
     // every 15 s, and at once when a position opens or closes
     if (key.ready && acct && (now - histAt > 15000 || acct.open.length !== nOpen)) { histAt = now; nOpen = acct.open.length; readTrades().then(publish, () => {}); }
     for (const p of acct?.open || []) if (markets[p.sym]) beOf(p, markets[p.sym]); // every open trade, not only the one on screen
+    // shortcut: works only while the app is open and its feed lives; Lighter's own stop stays behind it either way
+    const watch = (cfg.fastSl && acct?.open.map((p) => p.sym)) || [];
+    for (const k of watch) if (markets[k]) guards[k] ||= guardOf(k, markets[k].id);
+    for (const k in guards) if (!watch.includes(k)) { guards[k](); delete guards[k]; }
     for (const k in stops) if (!acct?.open.some((p) => p.sym === k)) delete stops[k];
   }
   // SL to break-even (+ beLock R) once a trade has run beAt R: the app changes Lighter's own stop order, and only ever
   // towards profit; the TP stays. Asked again every 10 s until Lighter shows the new stop. Only while the app is open.
   // shortcut: no watcher on the server, add one if the stop must move with the phone's app shut
+  // The app's own stop: Lighter fires its stop on the mark price, which can trail the trades by seconds. A price slEarly %
+  // before the stop closes the position at once (reduce-only, Lighter's stop stays for whatever is left).
+  // Quiet markets move without a trade (ETH 27.12.: the stop's own fill was the first print past it), so the middle of the
+  // book and the mark price count too, whichever is nearer the stop.
+  const guards = {}; // market symbol → ends its feeds
+  function guardOf(s, id) {
+    const offs = [LX.trades(id, (list, first) => { if (!first) fastStop(s, list); }), LX.book(id, (bk) => {
+      const pos = acct?.open.find((p) => p.sym === s), m = markets[s];
+      if (!pos || !m) return;
+      let bid = 0, ask = Infinity;
+      for (const p of bk.bids.keys()) if (p > bid) bid = p;
+      for (const p of bk.asks.keys()) if (p < ask) ask = p;
+      if (!(bid > 0 && ask > bid && ask - bid < bid * 0.001)) return; // half-read or thin book: no price in it
+      const mid = (bid + ask) / 2, mark = m.mark > 0 && LX.fresh(m.at) ? m.mark : mid;
+      fastStop(s, [{ price: pos.side === 'LONG' ? Math.min(mid, mark) : Math.max(mid, mark), t: Date.now() }]);
+    })];
+    return () => offs.forEach((off) => off());
+  }
+  function fastStop(s, list) {
+    const pos = acct?.open.find((p) => p.sym === s), b = stops[s], m = markets[s];
+    if (!pos || !m || !(b?.fast > 0) || !key.ready || Date.now() < (b.next || 0)) return;
+    const k = pos.side === 'LONG' ? 1 : -1, trig = b.fast * (1 + k * cfg.slEarly / 100);
+    // Armed once the price has been on the safe side of this stop: one moved past the entry must not fire at once.
+    if (b.armOf !== b.fast) { b.armOf = b.fast; b.armed = k * (pos.entry - trig) > 0; }
+    for (const t of list) {
+      if (k * (t.price - trig) > 0) { b.armed = true; continue; }
+      if (!b.armed) continue;
+      b.next = Infinity;
+      emit({ rr: 'event', kind: 'fast', sym: s, at: t.t });
+      const failed = (why) => { b.next = Date.now() + 1000; if (!b.toldFail) { b.toldFail = true; emit({ rr: 'event', kind: 'toast', text: `${s}: the fast stop didn’t close the trade (${why}). Trying again, the stop on Lighter stays.` }); } };
+      app({ op: 'flat', keep: true, market: m.id, close: { base: Math.round(pos.size * 10 ** m.sizeDec), isAsk: k > 0, price: Math.round(t.price * (1 - k * EXIT_SLIP) * 10 ** m.dec) } })
+        .then((r) => { if (r.ok) b.next = Date.now() + 3000; else failed(r.msg); }, (e) => failed(e.message || e)).finally(() => { acctAt = histAt = 0; });
+      return;
+    }
+  }
   const stops = {}; // market symbol → { sl: the stop Lighter holds, note, at, busy, trigger, tried, fail }
   function beOf(pos, m) {
-    const b = stops[pos.sym] ||= {}, now = Date.now(), s = pos.side === 'LONG' ? 1 : -1, k = 10 ** m.dec, f2 = (x) => f(x, m.dec);
+    if (stops[pos.sym]?.of !== `${pos.side}${pos.entry}`) stops[pos.sym] = { of: `${pos.side}${pos.entry}` }; // another trade: nothing known of the last one's stop
+    const b = stops[pos.sym], now = Date.now(), s = pos.side === 'LONG' ? 1 : -1, k = 10 ** m.dec, f2 = (x) => f(x, m.dec);
     const calc = () => b.sl > 0 ? rrBreakEven({ side: pos.side, avg: pos.entry, sl: b.sl, last: m.last || m.mark, at: cfg.beAt, lock: cfg.beLock, fOpen: m.fT, fClose: m.fT, fTp: m.fT, tick: 1 / k, dec: m.dec }) : null;
     const due = () => Date.now() - (b.tried || 0) >= 10e3, x = calc();
     // The stop is read every 5 s, and at once when the trade gets to its trigger: a move is only ever asked for right after a fresh read.
     if (!b.busy && (now - (b.at || 0) > 5000 || (x?.hit && due()))) {
       b.at = now; b.busy = true;
       app({ op: 'stop', market: m.id }).then((r) => {
+        if (r.ok && r.sl > 0 && b.held > 0 && r.sl !== b.held) emit({ rr: 'event', kind: 'note', text: `${pos.sym} ${pos.side}: stop loss moved ${s * (r.sl - pos.entry) >= 0 ? 'to break-even' : 'to'} ${f2(r.sl)}` });
+        if (r.ok) b.fast = r.sl; // the last stop known to be there, also while a read fails
         b.sl = r.ok ? r.sl : undefined; if (b.sl > 0) b.held = b.sl; b.note = r.ok ? (r.sl > 0 ? '' : 'No stop loss on this trade: set one on Lighter') : `Stop not read: ${r.msg}`;
         const y = calc();
         if (!y?.hit || !due()) return;
@@ -142,7 +184,7 @@
     if (!(plans[s]?.entry > 0 && plans[s].sl > 0)) plans[s] = { entry: +px.toFixed(m.dec), sl: +(px * 0.995).toFixed(m.dec) };
     const p = plan(m, sim() ? { ...acct, avail: sim() } : acct, cfg, plans[s], market, s === sym ? book : null), r = p.r, pos = acct?.open.find((x) => x.sym === s), be = pos ? beOf(pos, m) : {};
     const view = { lines: { entry: p.entry, sl: p.sl, tp: p.tp }, calc: { fOpen: p.o.fOpen, fClose: p.o.fClose, fTp: p.o.fTp },
-      position: pos ? { sym: s, side: pos.side, entry: pos.entry, beTrigger: be.trigger ?? null, beAt: cfg.beAt, beHit: !!be.hit } : null };
+      position: pos ? { sym: s, side: pos.side, entry: pos.entry, beTrigger: be.trigger ?? null, beAt: cfg.beAt, beHit: !!be.hit, sl: stops[s]?.sl || null } : null };
     if (r) view.texts = cfg.labelValues ? { entry: `${sim() ? 'SIM · ' : ''}ENTRY · ${(r.vol * p.cs).toFixed(m.sizeDec)} ${s}`, sl: `SL · −${f(r.risk, 2)} USDT`, tp: `TP ${cfg.rr}R · +${f(r.profit, 2)} USDT` } : {};
     return { m, p, pos, be, view };
   }
@@ -235,6 +277,7 @@
     else if (m.type === 'symbol' && markets[m.base]) sym = m.base;
     else if (m.type === 'mode') market = m.mode === 'market';
     else if (m.type === 'reset') delete plans[sym];
+    else if (m.type === 'account') acctAt = 0; // a position opened or closed: read it now
     else if (m.type === 'move' && m.price > 0 && (m.k === 'entry' || m.k === 'sl') && markets[m.sym || sym]) (plans[m.sym || sym] ||= {})[m.k] = m.price;
     else if (m.type === 'open') return void open(m.side);
     else if (m.type === 'lev') return void setLev(m.lev);

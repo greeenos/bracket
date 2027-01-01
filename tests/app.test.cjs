@@ -75,7 +75,7 @@ const { EXT, CHROME } = require('./env.cjs');
         }
         if (url.includes('/trades?account_index=7')) { // the account's own fills: an ETH long of 0.05, opened 12:00, closed 12:25 at +1.00 with a fee
           const t0 = new Date(2026, 11, 20, 12).getTime(), fill = (timestamp, sell, price, before, quote, fee) => ({ trade_id: timestamp, timestamp, market_id: 0, market_symbol: 'ETH', size: '0.05', price: String(price), usd_amount: String(0.05 * price),
-            ask_account_id: sell ? 7 : 5, bid_account_id: sell ? 5 : 7, is_maker_ask: !sell, taker_position_size_before: String(before), taker_entry_quote_before: String(quote), taker_fee: fee });
+            ask_id: sell ? 9001 : 1, bid_id: sell ? 2 : 9000, ask_account_id: sell ? 7 : 5, bid_account_id: sell ? 5 : 7, is_maker_ask: !sell, taker_position_size_before: String(before), taker_entry_quote_before: String(quote), taker_fee: fee });
           return j({ code: 200, trades: [fill(t0 + 25 * 60e3, true, 1560, 0.05, 77, 1000), fill(t0, false, 1540, 0, 0, 0)] });
         }
         if (url.includes('/account')) return j({ accounts: [{ index: 7, total_asset_value: '69.06', available_balance: '40.10', cross_initial_margin_requirement: '28.96',
@@ -107,6 +107,7 @@ const { EXT, CHROME } = require('./env.cjs');
           if (m.channel === 'market_stats/1') { setTimeout(() => this.emit({ type: 'update/market_stats', channel: 'market_stats:1',
             market_stats: { symbol: 'BTC', market_id: 1, last_trade_price: '47011.5', daily_price_change: 3.21, current_funding_rate: '0.0012' } }), 300); return; }
           if (m.channel.startsWith('market_stats/')) return;
+          if (/^(account_all|user_stats)\//.test(m.channel)) return; // the test pushes these itself
           const [kind, id] = m.channel.split('/'), px = Object.values(M).find((x) => x[0] === +id)[1];
           if (kind === 'order_book') setTimeout(() => {
             const lv = (side) => Array.from({ length: 60 }, (_, i) => ({ price: (px * (1 + (side * (i + 1)) * 0.0002)).toFixed(2), size: String(i === 20 ? 40 : 1 + (i % 5)) }));
@@ -149,7 +150,7 @@ const { EXT, CHROME } = require('./env.cjs');
     // ---- legend: symbol, OHLC and one row per indicator (volume and the order-flow layers by default) ----
     assert.equal(await P().locator('.lsym').innerText(), 'BTC');
     assert.match(await P().locator('.lo').innerText(), /O\s*[\d,.]+\s*H\s*[\d,.]+\s*L\s*[\d,.]+\s*C\s*[\d,.]+/);
-    assert.deepEqual(await P().locator('.lr[data-ind] .ln').allInnerTexts(), ['Vol', 'Profile', 'Liquidations', 'Absorption', 'Divergence', 'OI', 'CVD']);
+    assert.deepEqual(await P().locator('.lr[data-ind] .ln').allInnerTexts(), ['Vol', 'Profile', 'Imbalance', 'DOM', 'Liquidations', 'Absorption', 'Divergence', 'OI', 'CVD']);
     // The strips fed by the order flow: CVD from the footprint, open interest from the collector's history (M USD).
     await page.waitForFunction(() => /\d/.test([...document.querySelectorAll('.lr[data-ind]')].find((r) => r.querySelector('.ln').textContent === 'CVD').querySelector('.lv').textContent));
     await page.waitForFunction(() => [...panes[0].flow.oi.values()].filter((v) => v >= 180 && v < 190).length === 10 && panes[0].flow.fp.size >= 10);
@@ -159,7 +160,7 @@ const { EXT, CHROME } = require('./env.cjs');
     // The chevron under the price legend folds its rows away (their count stays) and brings them back; the chart keeps that.
     await P().locator('.lt').click();
     assert.equal(await P().locator('.lg:not(.psub) .lr[data-ind]:visible').count(), 0);
-    assert.equal(await P().locator('.lt').innerText(), '5');
+    assert.equal(await P().locator('.lt').innerText(), '7');
     assert.equal(await P().locator('.lt').getAttribute('aria-expanded'), 'false');
     assert.equal(await P().locator('.lsym').isVisible(), true);
     await page.waitForFunction(() => saved.local.bxTerminal?.panes[0].lgShut === true);
@@ -167,7 +168,7 @@ const { EXT, CHROME } = require('./env.cjs');
     await lgShot('legend-shut.png');
     await P().locator('.lt').click();
     await P().locator('.lt').hover(); await lgShot('legend-open.png');
-    assert.equal(await P().locator('.lr[data-ind]:visible').count(), 7);
+    assert.equal(await P().locator('.lr[data-ind]:visible').count(), 9);
 
     // ---- watchlist: every Lighter market by volume, live numbers, a click changes the chart ----
     await page.waitForFunction(() => document.querySelectorAll('.wl tbody tr').length === 3);
@@ -206,12 +207,24 @@ const { EXT, CHROME } = require('./env.cjs');
     await page.waitForFunction(() => fetched.some((u) => u.includes('market_id=1&resolution=5m')) && document.querySelector('.pane .pmsg').hidden);
     await page.locator('#tfs [data-res="1"]').click();
     await page.waitForFunction(() => panes[0].st.res === '1' && panes[0].bars().length > 100);
+    await page.locator('#moreBtn').click();
+    await page.locator('[data-countdown]').check();
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => [59, 60].map((now) => {
+      active.countdown(now); return active.main().options().title;
+    })), ['00:01', '01:00']);
+    await page.waitForFunction(() => active.main().options().title !== '01:00');
+    if (process.env.BRACKET_SHOTS) await P().screenshot({ path: path.join(process.env.BRACKET_SHOTS, 'countdown.png') });
+    await page.locator('#moreBtn').click();
+    await page.locator('[data-countdown]').uncheck();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => active.main().options().title), '');
     const zoom0 = await page.evaluate(() => panes[0].chart.timeScale().options().barSpacing);
     for (const [type, kind] of [['line', 'Line'], ['heikin', 'Candlestick'], ['bars', 'Bar'], ['footprint', 'Candlestick'], ['candles', 'Candlestick']]) {
       await page.locator('#typeBtn').click(); await page.locator(`.menu [data-v=${type}]`).click();
       assert.equal(await page.evaluate(() => panes[0].main().seriesType()), kind);
       assert(await page.evaluate(() => panes[0].main().data().length > 100), `${type} has data`);
-      if (type === 'footprint') await page.waitForFunction(() => panes[0].chart.timeScale().options().barSpacing === 64); // outlined candles, wide enough for the numbers drawn in them
+      if (type === 'footprint') await page.waitForFunction(() => panes[0].chart.timeScale().options().barSpacing === 76); // outlined candles, wide enough for the numbers drawn in them
     }
     await page.evaluate((v) => panes[0].chart.timeScale().applyOptions({ barSpacing: v }), zoom0);
     await page.waitForFunction((v) => panes[0].chart.timeScale().options().barSpacing === v, zoom0);
@@ -222,7 +235,7 @@ const { EXT, CHROME } = require('./env.cjs');
     for (const t of ['ema', 'rsi', 'macd', 'bb']) await page.locator(`#indList [data-type=${t}]`).click();
     assert.equal(await page.locator('#indList [data-type=rsi] .ck').count(), 1);
     await page.locator('#indDlg [data-close]').click();
-    assert.deepEqual((await P().locator('.lg:not(.psub) .lr[data-ind] .ln').allInnerTexts()).slice(5), ['EMA 20', 'BB 20 2']);
+    assert.deepEqual((await P().locator('.lg:not(.psub) .lr[data-ind] .ln').allInnerTexts()).slice(7), ['EMA 20', 'BB 20 2']);
     // open interest, delta, RSI and MACD each get a pane of their own under the price, their legend in it
     assert.deepEqual(await P().locator('.lg.psub .ln').allInnerTexts(), ['OI', 'CVD', 'RSI 14', 'MACD 12 26 9']);
     assert.equal(await page.evaluate(() => panes[0].chart.panes().length), 5);
@@ -266,9 +279,9 @@ const { EXT, CHROME } = require('./env.cjs');
     assert.equal(await rowOf('MACD').getAttribute('class'), 'lr off'); // a hidden one keeps its pane and legend, as TradingView: the eye brings it back
     assert.equal(await page.evaluate(() => panes[0].chart.panes().length), 5);
     for (const n of ['RSI 14', 'MACD', 'BB 20 2', 'EMA 50']) { await rowOf(n).hover(); await rowOf(n).locator('[data-a=rm]').click(); }
-    assert.equal(await P().locator('.lr[data-ind]').count(), 7);
+    assert.equal(await P().locator('.lr[data-ind]').count(), 9);
     assert.equal(await page.evaluate(() => panes[0].chart.panes().length), 3); // the removed ones took their panes along
-    await page.waitForFunction(() => saved.local.bxTerminal?.panes[0].inds.length === 7);
+    await page.waitForFunction(() => saved.local.bxTerminal?.panes[0].inds.length === 9);
 
     // ---- TradingView's favourites: timeframes, indicators, drawing tools ----
     await page.locator('#tfMore').click();
@@ -315,6 +328,33 @@ const { EXT, CHROME } = require('./env.cjs');
     await page.locator('.tab[data-t=positions]').click();
     assert.deepEqual(await page.$$eval('#bbody tbody tr', (r) => r.map((x) => x.dataset.sym)), ['ETH', 'SOL']);
     assert.equal(await page.locator('#posN').innerText(), '2');
+    // The account live: a mark price moves PnL and equity at once, a push closes a position, and a toast says why.
+    const live = await page.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms)), eq = () => document.querySelector('#bsum').textContent, out = {};
+      const rows = () => [...document.querySelectorAll('#bbody tbody tr')].map((r) => r.dataset.sym);
+      out.subs = ['account_all/7', 'user_stats/7'].every((c) => subs.includes(c));
+      // the 3 s read must not run in between: it holds the mock's fixed account
+      while (accBusy) await wait(5);
+      clearTimeout(accT); accBusy = true;
+      sock.emit({ type: 'update/market_stats', channel: 'market_stats:0', market_stats: { symbol: 'ETH', market_id: 0, mark_price: '1640' } });
+      await wait(40); out.marked = eq(); out.upnl = account.positions.find((p) => p.sym === 'ETH').upnl;
+      sock.emit({ type: 'update/user_stats', channel: 'user_stats:7', stats: { portfolio_value: '80.5', available_balance: '50' } });
+      sock.emit({ type: 'update/account_all', channel: 'account_all:7', positions: {}, trades: {} });
+      await wait(40); out.money = eq(); out.kept = rows();
+      const was = [window.webkit, tab.state.acct]; account.at = new Date(2026, 11, 20, 12, 20).getTime(); tab.state.acct = 7;
+      window.webkit = { messageHandlers: { trade: { postMessage: async () => ({ ok: true, exits: { '0:9001': 'SL' } }) } } };
+      sock.emit({ type: 'update/account_all', channel: 'account_all:7', positions: { 0: { symbol: 'ETH', market_id: 0, sign: 1, position: '0', avg_entry_price: '0', position_value: '0', unrealized_pnl: '0' } } });
+      await wait(150); out.after = rows();
+      const t = [...document.querySelectorAll('#toasts div')].at(-1), b = t.getBoundingClientRect();
+      out.toast = [t.textContent, t.className, innerWidth - b.right, innerHeight - b.bottom];
+      [window.webkit, tab.state.acct] = was;
+      return out;
+    });
+    if (process.env.BRACKET_SHOTS) await page.screenshot({ path: path.join(process.env.BRACKET_SHOTS, 'toast.png') });
+    await page.evaluate(() => { accBusy = false; return pollAccount(); });
+    assert.deepEqual([live.subs, live.kept, live.after], [true, ['SOL', 'ETH'].sort(), ['SOL']]);
+    assert(Math.abs(live.upnl - 7.12) < 1e-9, live.upnl); assert.match(live.marked, /Equity 75\.42 · uPnL \+4\.12/); assert.match(live.money, /Equity 80\.50/);
+    assert.deepEqual(live.toast, ['ETH LONG: stop loss hit at 1,560.00 · +0.92 USDT', 'up', 16, 16]);
     // closed trades: worked out of the account's fills, with what each one made after fees
     await page.locator('.tab[data-t=history]').click();
     // Statistics first: figures, one chart per question, tables; the panel can lie over the charts.
@@ -329,9 +369,23 @@ const { EXT, CHROME } = require('./env.cjs');
     await page.locator('.hside').selectOption('');
     await page.locator('#bMax').click();
     await page.locator('[data-view=trades]').click();
-    assert.deepEqual(await page.$$eval('#bbody thead th', (h) => h.map((x) => x.textContent)), ['Symbol', 'Side', 'Size', 'Entry', 'Exit', 'PnL', 'Fees', 'Closed', 'Held']);
+    assert.deepEqual(await page.$$eval('#bbody thead th', (h) => h.map((x) => x.textContent)), ['Symbol', 'Side', 'Size', 'Entry', 'Exit', 'PnL', 'Fees', 'Closed', 'Held', 'Reason']);
     const row = await page.$$eval('#bbody tbody td', (c) => c.map((x) => x.textContent));
     assert.deepEqual([...row.slice(0, 7), row[8]], ['ETH', 'LONG', '0.0500', '1,540.00', '1,560.00', '+0.92', '0.08', '25m']); // 1.00 less 0.1 % of 78 USD in fees
+    assert.equal(row[9], '–'); // no key here: the reason isn't known
+    // With the app's key the closing order says why; a failed read is shown instead of an endless Loading…
+    const poll = (reply) => page.evaluate(async (r) => {
+      const was = [window.webkit, tab.state.acct]; window.webkit = { messageHandlers: { trade: { postMessage: async () => r } } }; tab.state.acct = 7;
+      while (doneBusy) await new Promise((x) => setTimeout(x, 20));
+      doneAt = 0; await pollDone();
+      const out = [document.querySelector('#bbody tbody tr').lastChild.textContent, document.querySelector('#bsum').textContent];
+      [window.webkit, tab.state.acct] = was; return out;
+    }, reply);
+    // a close by the app's own fast stop is an SL too
+    assert.equal(await page.evaluate(() => { const l = fills.list, at = l[0].timestamp, r = () => closedOf(l, 7)[0].reason; fast = [{ sym: 'ETH', at: at - 20e3 }]; const no = r(); fast = [{ sym: 'ETH', at: at - 500 }]; const yes = r(); fast = []; return `${no} ${yes}`; }), 'undefined SL');
+    assert.equal((await poll({ ok: true, exits: { '0:9001': 'SL' } }))[0], 'SL');
+    const failed = await poll({ ok: false, msg: 'x' });
+    assert.equal(failed[0], 'SL'); assert.match(failed[1], /Exit reasons unavailable/);
     await page.locator('.tab[data-t=positions]').click();
     await page.locator('.tab[data-t=positions]').click(); // the open tab again folds the panel away
     assert((await box('#bottom')).height < 50);
@@ -342,8 +396,9 @@ const { EXT, CHROME } = require('./env.cjs');
     await page.waitForFunction(() => panes[0].trading);
     // Break-even line: 5R from the planned ENTRY 46,950 / SL 46,800 while setting up; the open trade's trigger once there is one.
     assert.equal(await page.evaluate(() => panes[0].be), 46950 + 5 * 150);
-    await page.evaluate(() => tabPort.fn({ ...tabState, position: { id: 'x', sym: 'BTC', side: 'LONG', entry: 46950, sl: 46800, beTrigger: 47500, beAt: 5, beHit: false } }));
+    await page.evaluate(() => tabPort.fn({ ...tabState, position: { id: 'x', sym: 'BTC', side: 'LONG', entry: 46950, sl: 46700, beTrigger: 47500, beAt: 5, beHit: false } }));
     await page.waitForFunction(() => panes[0].be === 47500);
+    assert.equal(await page.evaluate(() => panes[0].stop), 46700); // the stop Lighter holds, not the planned one
     await page.evaluate(() => tabPort.fn({ ...tabState }));
     await page.waitForFunction(() => panes[0].be === 47700);
     // A rule that says no (a cooldown) leaves the plan on the chart and in the panel: only the Open buttons go off.
@@ -595,7 +650,9 @@ const { EXT, CHROME } = require('./env.cjs');
     await page.reload();
     await page.waitForFunction(() => typeof panes !== 'undefined' && panes.length === 2 && panes[0].bars().length > 0);
     const kept = () => page.evaluate(() => panes.map((p) => p.st.inds.map((x) => `${x.type}${x.p ? ':' + Object.values(x.p) : ''}`).join(' ')));
-    assert.deepEqual(await kept(), ['', 'vol']);
+    // the order-flow tools of v5 come once, on the chart in use; removed after that they stay removed
+    assert.deepEqual(await kept(), ['vp:visible,ba,70,25,true,true,50 imbl:300,3,0 absorb:1.5 book:12', 'vol']);
+    assert.equal(await page.evaluate(() => state.v), 5);
 
     // ---- opened without a connection: it says so and loads by itself once there is one ----
     await page.evaluate(() => { sessionStorage.netMode = 'down'; });

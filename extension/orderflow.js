@@ -3,7 +3,9 @@
 //           zoomed out, a tick where one side clearly took over; statistics and delta under the candles
 //  vp     – volume profile (visible range or per day), POC, value area, naked POCs
 //  liq    – liquidations as bubbles (size ~ USD), green = a short liquidated (forced buy), red = a long (forced sell)
-//  absorb – absorption: a capped bar at the price where one side hit the market hard and the candle closed against it
+//  absorb – absorption: a bubble at the price where one side hit the market hard and the candle closed against it
+//  imbl   – imbalance levels: stacked imbalances as bands until the price trades through them
+//  book   – DOM: the live order book as bars at the right edge (api.book, live only)
 //  sig    – delta divergence: a new high with negative delta, a new low with positive delta
 //  cvd / liqh / oi – strips drawn by pane.js from cvd(), liqHist(), oiSeries()
 // Lighter keeps no history of any of this: what happened before the window opened comes from the collector on the
@@ -20,7 +22,9 @@ globalThis.OF = (() => {
   const label = (c, text, x, y, col) => { c.lineWidth = 3; c.lineJoin = 'round'; c.strokeStyle = 'rgba(15,15,15,.75)'; c.strokeText(text, x, y); c.fillStyle = col; c.fillText(text, x, y); };
   // The footprint's inputs with their defaults; layers saved with the old modes (histogram, profile) keep their look.
   const FP = { mode: 'ba', shape: 'full', paint: 'vol', prop: 'bar', cut: 0, imb: 300, imbMin: 0, imbDiff: 0, imbZero: false, stack: 3,
-    poc: true, maxBy: 'vol', text: true, div: 1, textW: 52, filter: 'off', fval: 0, border: false, stats: true, delta: true };
+    poc: true, maxBy: 'vol', ua: true, text: true, div: 1, textW: 52, filter: 'off', fval: 0, border: false, stats: true, delta: true };
+  // Shapes with a bar per row: the numbers get a column of their own and the bar starts beside it.
+  const SIDE = ['split', 'vprof', 'tprof', 'dprof'];
   const fpInputs = (q) => {
     const p = { ...FP, ...(q === true ? {} : q) };
     if (p.mode === 'hist') Object.assign(p, { mode: 'ba', shape: 'baprof' });
@@ -52,7 +56,7 @@ globalThis.OF = (() => {
     constructor() { this.reset(60); }
     // key: the market. The same market on another timeframe keeps what only the live stream gives (no history to refill it).
     reset(sec, key) {
-      this.sec = sec; this.step = 0; this.fp = new Map(); this.liqs = []; this.seen = new Set(); this.oi = new Map(); this.key = key;
+      this.sec = sec; this.step = 0; this.fp = new Map(); this.liqs = []; this.seen = new Set(); this.oi = new Map(); this.key = key; this.lv = new Map();
     }
     // Price rows: ~0.01 % of the price on a round number, never finer than the market's tick.
     setStep(mid, dec) { if (!this.step && mid > 0) this.step = Math.max(10 ** -dec, nice(mid * 1e-4)); }
@@ -68,7 +72,7 @@ globalThis.OF = (() => {
         let col = this.fp.get(ts);
         if (!col) this.fp.set(ts, col = new Map());
         const k = this.idx(t.price), cell = col.get(k) || [0, 0, 0];
-        cell[t.buy ? 1 : 0] += t.size; cell[2] = (cell[2] ?? 0) + 1; col.set(k, cell);
+        cell[t.buy ? 1 : 0] += t.size; cell[2] = (cell[2] ?? 0) + 1; col.set(k, cell); this.lv.delete(ts);
         if (t.liq) this.liqs.push({ t: t.t, price: t.price, usd: t.usd, buy: t.buy });
       }
       if (this.seen.size > 50000) this.seen = new Set([...this.seen].slice(-10000));
@@ -85,6 +89,7 @@ globalThis.OF = (() => {
     // f = { t, p, buy, sell, n } traded size and trades per minute and price, l = liquidations, x.oi = open interest per candle.
     backfill(f, l, x = {}) {
       const col = (map, t) => { const ts = Math.floor(t / this.sec) * this.sec; let c = map.get(ts); if (!c) map.set(ts, c = new Map()); return c; };
+      this.lv.clear();
       // A minute the server saw whole beats what the live stream has replayed of it.
       for (let i = 0; i < (f?.t?.length || 0); i++) {
         const c = col(this.fp, f.t[i]), k = this.idx(f.p[i]), cell = c.get(k) || [0, 0], n = f.n?.[i];
@@ -130,6 +135,36 @@ globalThis.OF = (() => {
         for (let i = 1, a = 0; i <= rs.length; i++) if (i === rs.length || rs[i] !== rs[i - 1] + 1) { if (i - a >= n) out.push({ lo: rs[a], hi: rs[i - 1], buy: side === 'buy' }); a = i; }
       }
       return out;
+    }
+    // The stacked imbalances of every candle kept, with what the winning side traded in them: [{ t, lo, hi, buy, vol }].
+    // Worked out once per candle; a trade in it (addTrades), history (backfill) or other inputs start it again.
+    levels({ imb, imbMin, stack }) {
+      const key = `${imb}:${imbMin}:${stack}`, out = [];
+      if (key !== this.lvKey) { this.lvKey = key; this.lv.clear(); }
+      for (const [t, col] of this.fp) {
+        let z = this.lv.get(t);
+        if (!z) this.lv.set(t, z = this.stacks(this.imbalances(col, imb, imbMin), stack).map((q) => {
+          let vol = 0; for (let r = q.lo; r <= q.hi; r++) vol += col.get(r)[q.buy ? 1 : 0];
+          return { t, ...q, vol };
+        }));
+        out.push(...z);
+      }
+      trim(this.lv, KEEP);
+      return out;
+    }
+    // High-volume nodes of a profile: the tops of its smoothed shape, the busiest within 5 % of the range either way and
+    // at least `pct` % of the highest top. Returns rows.
+    nodes(m, pct = 50) {
+      const ks = [...m.keys()].sort((a, b) => a - b);
+      if (ks.length < 5) return [];
+      const lo = ks[0], n = ks.at(-1) - lo + 1, w = Math.max(1, Math.round(n / 60)), gap = Math.max(2, Math.round(n / 20)), s = [];
+      for (let i = 0; i < n; i++) { let q = 0; for (let j = i - w; j <= i + w; j++) { const r = m.get(lo + j); if (r) q += r[0] + r[1]; } s.push(q); }
+      const top = s.reduce((a, b) => Math.max(a, b), 0);
+      return s.flatMap((v, i) => {
+        if (!(v > 0) || v < top * pct / 100) return [];
+        for (let j = Math.max(0, i - gap); j <= Math.min(n - 1, i + gap); j++) if (s[j] > v || (s[j] === v && j < i)) return [];
+        return [lo + i];
+      });
     }
     // Point of control and value area of a profile (Map row -> [sold, bought]): from the busiest row outwards, always to
     // the busier neighbour, until `pct` % of the volume is inside. Rows: { poc, vah, val }.
@@ -183,10 +218,13 @@ globalThis.OF = (() => {
       // v: the view every layer draws into. rowPx = px per price row at this zoom.
       const v = { ...api, on, step, rowPx: Math.abs(y(ref) - y(ref + step)) || 0.01, half: Math.max(1, api.spacing / 2),
         c: (type, k) => rgb(api.col[type][k].color) }; // "r,g,b" of a layer's colour
+      v.bookW = on.book ? W * (on.book.width || 12) / 100 : 0; // the DOM's place at the right edge: the profile stands beside it
       ux.save(); ux.beginPath(); ux.rect(0, 0, W, H); ux.clip();
+      if (on.book && api.book) this.drawBook(ux, v);
       if (on.vp) this.drawProfile(ux, v);
       ux.restore();
       ox.save(); ox.beginPath(); ox.rect(0, 0, W, H); ox.clip(); this.underH = 0;
+      if (on.imbl) this.drawStacks(ox, v, this.levels(on.imbl).map((z) => ({ ...z, cx: v.x(z.t) })).filter((z) => z.cx != null), v.c('imbl', 'up'), v.c('imbl', 'down'));
       if (on.fp) this.drawFp(ox, v);
       if (on.absorb) this.drawAbsorb(ox, v);
       if (on.sig) this.drawSignals(ox, v);
@@ -211,7 +249,16 @@ globalThis.OF = (() => {
         ox.fillStyle = `rgba(${sell},${(0.06 + 0.6 * share(s, R.side)).toFixed(3)})`; ox.fillRect(x1, top, w1 / 2, h);
         ox.fillStyle = `rgba(${buy},${(0.06 + 0.6 * share(b, R.side)).toFixed(3)})`; ox.fillRect(x1 + w1 / 2, top, w1 / 2, h);
       };
-      if (p.filter !== 'off' && filterHit(p, r, all || R)) { ox.fillStyle = `rgba(${filtC},.6)`; ox.fillRect(x0, top, cw, h); }
+      if (SIDE.includes(p.shape)) { // the numbers' column (nx, nw), then a bar: volume, trades or |delta|
+        const { nx, nw, im } = o, px = nx + nw / 2, room = x0 + cw - px, bh = Math.max(1, h - (h > 8 ? 2 : 0));
+        const [val, ref] = p.shape === 'tprof' ? [n, R.n] : p.shape === 'dprof' ? [Math.abs(rd), R.d] : [rv, R.vol], w1 = room * share(val, ref);
+        if (nw && p.filter !== 'off' && filterHit(p, r, all || R)) { ox.fillStyle = `rgba(${filtC},.6)`; ox.fillRect(nx - nw / 2, top, nw, h); }
+        if (nw && im?.sell) { ox.fillStyle = `rgba(${sell},.5)`; ox.fillRect(nx - nw / 2, top, nw / 2, h); }
+        if (nw && im?.buy) { ox.fillStyle = `rgba(${buy},.5)`; ox.fillRect(nx, top, nw / 2, h); }
+        if (halves && p.shape === 'vprof') return fillHalves(px, w1);
+        ox.fillStyle = p.shape === 'split' || p.shape === 'dprof' ? `rgba(${rd >= 0 ? buy : sell},.85)` : tint ? tint().replace(/,[\d.]+\)$/, ',.7)') : `rgba(${cellC},.7)`;
+        ox.fillRect(px, top + (h - bh) / 2, w1, bh);
+      } else if (p.filter !== 'off' && filterHit(p, r, all || R)) { ox.fillStyle = `rgba(${filtC},.6)`; ox.fillRect(x0, top, cw, h); }
       else if (p.shape === 'full') { if (halves) fillHalves(x0, cw); else if (tint) { ox.fillStyle = tint(); ox.fillRect(x0, top, cw, h); } }
       else if (p.shape === 'ladder') { // only the side that won the row, in its own column
         ox.fillStyle = `rgba(${rd >= 0 ? buy : sell},${(0.1 + 0.6 * share(Math.abs(rd), R.d)).toFixed(3)})`;
@@ -220,23 +267,19 @@ globalThis.OF = (() => {
         const q = (half - 2) / (R.side || 1);
         ox.fillStyle = `rgba(${sell},.55)`; ox.fillRect(cx - Math.min(s * q, half - 2), top + 1, Math.min(s * q, half - 2), h - 2);
         ox.fillStyle = `rgba(${buy},.55)`; ox.fillRect(cx, top + 1, Math.min(b * q, half - 2), h - 2);
-      } else { // a bar from the candle's left edge: volume, trades or |delta|
-        const [val, ref] = p.shape === 'tprof' ? [n, R.n] : p.shape === 'dprof' ? [Math.abs(rd), R.d] : [rv, R.vol];
-        const w1 = cw * share(val, ref);
-        if (p.shape === 'dprof' || !tint) ox.fillStyle = `rgba(${p.shape === 'dprof' ? (rd >= 0 ? buy : sell) : cellC},.6)`;
-        else ox.fillStyle = tint().replace(/,[\d.]+\)$/, ',.6)');
-        if (halves && p.shape === 'vprof') fillHalves(x0, w1); else ox.fillRect(x0, top + 1, w1, h - 2);
       }
       if (p.border) { ox.strokeStyle = `rgba(${txt},.12)`; ox.lineWidth = 1; ox.strokeRect(x0 + 0.5, top + 0.5, cw - 1, h - 1); }
     }
     // What a footprint cell says (Content): one number, or two around the middle; an imbalance in bold in its side's colour.
-    fpText(ox, { s, b, n, cx, x0, cw, yy, im, p, C }) {
-      const { buy, sell, txt } = C, rv = s + b, rd = b - s;
+    fpText(ox, { s, b, n, nx: cx, fs, yy, im, p, C }) {
+      const { txt } = C, rv = s + b, rd = b - s, side = SIDE.includes(p.shape);
+      const [buy, sell] = side && im ? ['255,255,255', '255,255,255'] : [C.buy, C.sell]; // white on the imbalance's own background
       const fmt = (v) => cell(v / (p.div || 1)), sgn = (d) => `${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}`;
-      const bold = (on) => { ox.font = `${on ? 700 : 500} 10px ${FONT}`; };
+      const bold = (on) => { ox.font = `${on ? 700 : 500} ${fs}px ${FONT}`; };
       const pair = (l, lc, lb, r2, rc, rb) => {
         bold(lb); ox.textAlign = 'right'; ox.fillStyle = lc; ox.fillText(l, cx - 4, yy);
         bold(rb); ox.textAlign = 'left'; ox.fillStyle = rc; ox.fillText(r2, cx + 4, yy);
+        if (side) return;
         bold(false); ox.textAlign = 'center'; ox.fillStyle = `rgba(${txt},.35)`; ox.fillText(p.mode === 'ba' ? '×' : '|', cx, yy);
       };
       const plain = `rgba(${txt},.85)`, imc = im ? `rgb(${im.buy ? buy : sell})` : `rgb(${txt})`, dc = `rgb(${rd >= 0 ? buy : sell})`;
@@ -246,8 +289,7 @@ globalThis.OF = (() => {
       else if (p.mode === 'vd') pair(fmt(rv), imc, !!im, sgn(rd), dc, false);
       else {
         const [str, col2] = p.mode === 'delta' ? [sgn(rd), dc] : p.mode === 'trades' ? [nt, imc] : [fmt(rv), imc];
-        bold(!!im); ox.textAlign = p.shape === 'full' || p.shape === 'ladder' ? 'center' : 'right'; ox.fillStyle = col2;
-        ox.fillText(str, p.shape === 'full' || p.shape === 'ladder' ? cx : x0 + cw - 2, yy);
+        bold(!!im); ox.textAlign = 'center'; ox.fillStyle = col2; ox.fillText(str, cx, yy);
       }
     }
     // Under each candle (Basis, Klustra): volume, delta, and with room delta % and the imbalances of each side.
@@ -259,13 +301,14 @@ globalThis.OF = (() => {
         const rows = [[short(vol), `rgb(${txt})`], [`${d >= 0 ? '+' : '−'}${short(Math.abs(d))}`, `rgb(${d >= 0 ? buy : sell})`]];
         if (spacing >= 64 && vol) rows.push([`${d >= 0 ? '+' : '−'}${Math.round(Math.abs(d) / vol * 100)}%${ib ? ` ${ib}↑` : ''}${is ? ` ${is}↓` : ''}`, `rgba(${txt},.6)`]);
         const bh = rows.length * 12 + 2, top = y0 + h / 2 + 6 + bh - 6 <= bottom ? y0 + h / 2 + 6 : y1 - h / 2 - bh; // under the candle, or over it near the bottom
-        ox.fillStyle = 'rgba(15,15,15,.6)'; ox.fillRect(cx - half + 2, top - 6, half * 2 - 4, bh);
+        ox.fillStyle = 'rgba(15,15,15,.6)'; ox.fillRect(cx - half + 3, top - 6, half * 2 - 6, bh);
         rows.forEach(([s, col], i) => { ox.fillStyle = col; ox.fillText(s, cx, top + i * 12); });
       }
     }
     // Footprint, ATAS style (inputs in on.fp, the same groups as ATAS's footprint settings):
     //  Content – what a cell says: Bid × Ask (sold × bought), Volume, Trades, Volume and Trades, Volume and Delta, Delta.
-    //  Mode – its shape: the full row, or a bar per row (Bid/Ask, Volume, Trades or Delta profile), or a Bid/Ask ladder.
+    //  Mode – its shape: the full row, or a bar per row (Bid/Ask, Volume, Trades or Delta profile), or a Bid/Ask ladder,
+    //    or split: a volume bar per row coloured by its delta. Bars stand beside the numbers, never under them.
     //  Color scheme – what colours it: volume, trades or bid/ask proportion, delta, a heatmap by volume / trades / delta,
     //    solid; against the busiest row of the candle or of the screen, the top `cut` % at full strength.
     //  Diagonal imbalances in bold in their side's colour, the maximum level framed, cells over a filter highlighted.
@@ -274,9 +317,12 @@ globalThis.OF = (() => {
     drawFp(ox, v) {
       const { x, y, spacing, W, H, step, rowPx, half, c, bars } = v, p = fpInputs(v.on.fp);
       const buy = c('fp', 'up'), sell = c('fp', 'down'), cellC = c('fp', 'cell'), pocC = c('fp', 'poc'), txt = c('fp', 'text'), C = { buy, sell, cellC, txt, filtC: c('fp', 'filter') };
-      const two = ['ba', 'vt', 'vd'].includes(p.mode), cells = spacing >= 14;
-      const words = cells && p.text && p.mode !== 'none' && spacing >= (two ? p.textW : p.textW * 0.65);
+      const two = ['ba', 'vt', 'vd'].includes(p.mode), cells = spacing >= 14, side = cells && SIDE.includes(p.shape);
+      const words = cells && p.text && p.mode !== 'none' && spacing >= (side ? p.textW * 1.5 : p.textW * (two ? 1 : 0.65) + 14); // 14: the gap and the candle's strip
       const g = Math.max(1, Math.ceil((words ? 13 : 3) / Math.max(rowPx, 0.01))), h = Math.max(2, rowPx * g - 1); // rows merged to a readable height
+      // The column: as wide as the candle, which is drawn here too (a strip of sw px at its left edge), then the cells (cw).
+      const colW = Math.max(1, half * 2 - (cells ? spacing >= 40 ? 6 : 2 : 2)), sw = cells ? (spacing >= 40 ? 8 : 4) : 0, cw = colW - sw;
+      const fs = Math.max(10, Math.min(13, Math.floor(Math.min(h * 0.7, cw * (side ? 0.65 : 1) / 5.6)))), nw = side && words ? fs * 5.6 : 0; // the numbers grow with the rows
       const bottom = H - (p.delta === false ? 0 : 16), under = [], cols = [], stacks = [];
       const N = (r) => r[2] ?? NaN; // trades in a row: unknown for minutes the collector saw before it counted them
       // pass 1: the candles on screen, their rows merged, and what the colours are measured against
@@ -298,9 +344,14 @@ globalThis.OF = (() => {
         cols.push([cx, d]); dmax = Math.max(dmax, Math.abs(d));
         if (cells && p.stats !== false) under.push([cx, t, vol, d, imb]);
         if (p.stack > 0) for (const z of this.stacks(g === 1 ? imb : this.imbalances(col, p.imb, p.imbMin, p.imbDiff, p.imbZero), p.stack)) stacks.push({ t, cx, ...z }); // in the market's own rows at any zoom
-        const x0 = cx - half + 1, cw = Math.max(1, half * 2 - 2), avg = vol / m.size;
+        const xc = cx - colW / 2, x0 = xc + sw, avg = vol / m.size;
+        const mid = x0 + cw / 2, nx = side ? x0 + nw / 2 : mid, bw = side ? nw : cw; // the numbers' middle; frames go around them
+        const frame = (top) => { ox.lineWidth = 1.5; ox.strokeStyle = `rgb(${pocC})`; ox.strokeRect(x0 + 0.75, top + 0.75, bw - 1.5, h - 1.5); };
+        if (cells) this.fpCandle(ox, v, t, xc, colW, sw, buy, sell);
+        const edges = new Set();
+        if (nw && p.shape === 'split' && p.ua !== false) for (const k of [Math.max(...col.keys()), Math.min(...col.keys())]) if (col.get(k)[0] > 0 && col.get(k)[1] > 0) edges.add(Math.floor(k / g));
         for (const [rw, r] of m) {
-          const [s, b] = r, n = N(r), rv = s + b, rd = b - s, yy = y((rw + 0.5) * g * step);
+          const [s, b] = r, n = N(r), rv = s + b, rd = b - s, yy = y(((rw + 0.5) * g - 0.5) * step); // row k holds the prices around k × step
           if (yy == null || yy < -h || yy > bottom) continue;
           const im = imb.get(rw), top = yy - h / 2;
           if (!cells) {
@@ -308,14 +359,14 @@ globalThis.OF = (() => {
             if (p.poc !== false && rw === pocR) { ox.fillStyle = `rgb(${pocC})`; ox.fillRect(cx - half, yy - 1, half * 2, 2); }
             continue;
           }
-          const o = { r, s, b, n, cx, x0, cw, top, h, half, yy, im, p, R, all, C };
+          const o = { r, s, b, n, cx: mid, x0, cw, top, h, half: cw / 2, yy, im, p, R, all, C, nx, nw, fs };
           this.fpCell(ox, o);
           if (words) this.fpText(ox, o);
-          if (p.poc !== false && rw === pocR) { ox.lineWidth = 1.5; ox.strokeStyle = `rgb(${pocC})`; ox.strokeRect(x0 + 0.75, top + 0.75, cw - 1.5, h - 1.5); }
+          if (bw && ((p.poc !== false && rw === pocR) || edges.has(rw))) frame(top);
         }
       }
       ox.font = `500 10px ${FONT}`; ox.textAlign = 'center';
-      this.drawStacks(ox, v, stacks, buy, sell);
+      if (!v.on.imbl) this.drawStacks(ox, v, stacks, buy, sell); // else the Imbalance levels layer has them
       this.underH = under.length ? h / 2 + 4 + (spacing >= 64 ? 3 : 2) * 12 : 0; // signals below a candle go under this block
       this.fpSums(ox, under, v, { h, bottom, C });
       if (cells && g > 1 && p.stats !== false) { ox.textAlign = 'right'; ox.fillStyle = `rgba(${txt},.5)`; ox.fillText(`Rows merged ×${g} to fit the figures`, W - 8, bottom - 8); ox.textAlign = 'center'; } // right: the empty space after the last candle
@@ -327,25 +378,56 @@ globalThis.OF = (() => {
         if (cells && p.stats === false) ox.fillText(`Δ${d >= 0 ? '+' : '−'}${short(Math.abs(d))}`, cx, H - 20); // else it is in the block under the candle
       }
     }
-    // A band over the rows of each stacked imbalance, from its candle's right edge until a later candle reaches its middle
-    // (or the right edge of the chart, if none has).
-    drawStacks(ox, { x, y, W, half, step, bars }, stacks, buy, sell) {
+    // The candle under the cells, exactly as wide as they are: a faint body and, at its left edge, a thin candle with its
+    // wick, clear of the numbers (pane.js makes the chart's own transparent).
+    fpCandle(ox, { y, bars }, t, x0, w, sw, buy, sell) {
+      const b = barAt(bars, t);
+      if (!b) return;
+      const [, o, hi, lo, c] = b, yh = y(hi), yl = y(lo), y1 = Math.min(y(o), y(c)), y2 = Math.max(y(o), y(c));
+      const col = c >= o ? buy : sell, bw = sw - 3, bh = Math.max(1, y2 - y1);
+      ox.fillStyle = `rgba(${col},.1)`; ox.fillRect(x0, y1, w, bh);
+      ox.fillStyle = `rgb(${col})`; ox.fillRect(x0 + (bw - 1) / 2, yh, 1, yl - yh); ox.fillRect(x0, y1, bw, bh);
+    }
+    // A band over the rows of each stacked imbalance, from its candle's right edge until the left edge of a later one that reaches its middle
+    // (or the right edge of the chart, if none has). With its volume known, "rows× | volume" stands at the band's end.
+    drawStacks(ox, { x, y, W, H, half, bars, bookW }, stacks, buy, sell) {
+      const tags = [];
       for (const z of stacks) {
         const y1 = y((z.hi + 0.5) * this.step), y2 = y((z.lo - 0.5) * this.step), mid = (z.lo + z.hi) / 2 * this.step;
         if (y1 == null || y2 == null) continue;
         let i = bars.findIndex((b) => b[0] > z.t), x1 = W;
-        for (; i >= 0 && i < bars.length; i++) if (bars[i][3] <= mid && bars[i][2] >= mid) { x1 = x(bars[i][0]) ?? W; break; }
+        for (; i >= 0 && i < bars.length; i++) if (bars[i][3] <= mid && bars[i][2] >= mid) { x1 = (x(bars[i][0]) ?? W + half) - half; break; }
         const x0 = z.cx + half, col = z.buy ? buy : sell;
         if (x1 < 0 || x0 > W) continue;
-        ox.fillStyle = `rgba(${col},.16)`; ox.fillRect(x0, Math.min(y1, y2), Math.max(2, x1 - x0), Math.abs(y2 - y1));
+        ox.fillStyle = `rgba(${col},.12)`; ox.fillRect(x0, Math.min(y1, y2), Math.max(2, x1 - x0), Math.abs(y2 - y1));
         ox.fillStyle = `rgba(${col},.9)`; ox.fillRect(x0, Math.min(y1, y2), 2, Math.abs(y2 - y1));
+        if (z.vol) tags.push([`${z.hi - z.lo + 1}× | ${short(z.vol)}`, Math.min(x1, W - bookW) - 4, (y1 + y2) / 2, x0, col]);
+      }
+      ox.font = `600 10px ${FONT}`; ox.textAlign = 'right'; ox.textBaseline = 'middle';
+      const put = [];
+      for (const [text, tx, ty, x0, col] of tags.reverse()) { // the newest first: it keeps its label where two would overlap
+        const tw = ox.measureText(text).width;
+        if (tx - tw < x0 + 4 || ty < 0 || ty > H || put.some(([px, py, pw]) => Math.abs(py - ty) < 12 && tx > px - pw && tx - tw < px)) continue;
+        put.push([tx, ty, tw]); label(ox, text, tx, ty, `rgb(${col})`);
       }
     }
-    // Volume profile behind the candles: of the candles on screen (anchored to the right edge) or of each UTC day (from
+    // DOM: what rests in the book at each price as bars from the right edge, asks and bids in their colours, against the
+    // biggest level on screen. As the book is now; a feed that has gone quiet draws nothing (pane.js passes no book).
+    drawBook(ux, { y, W, H, step, rowPx, c, book, bookW }) {
+      const g = Math.max(1, Math.ceil(2 / Math.max(rowPx, 0.01))), hh = Math.max(1, rowPx * g - (rowPx * g > 3 ? 1 : 0)), rows = [];
+      let max = 0;
+      for (const [side, k] of [['asks', 'down'], ['bids', 'up']]) {
+        const m = new Map();
+        for (const [p, s] of book[side]) { const r = Math.floor(this.idx(p) / g); m.set(r, (m.get(r) || 0) + s); }
+        for (const [r, s] of m) { const yy = y(((r + 0.5) * g - 0.5) * step); if (yy == null || yy < 0 || yy > H) continue; rows.push([yy, s, k]); max = Math.max(max, s); }
+      }
+      for (const [yy, s, k] of rows) { const w = Math.max(2, bookW * s / max); ux.fillStyle = `rgba(${c('book', k)},.75)`; ux.fillRect(W - w, yy - hh / 2, w, hh); }
+    }
+    // Volume profile behind the candles: of the candles on screen (anchored to the right edge, or to the DOM there) or of each UTC day (from
     // the day's first candle). Rows in the value area brighter; POC a solid line, VAH / VAL thin ones; a day's POC that no
     // later candle has traded through stays as a dashed "naked POC" to the right edge.
     drawProfile(ux, v) {
-      const { x, y, W, H, step, rowPx, half, c, bars } = v, p = v.on.vp === true ? IND_VP : { ...IND_VP, ...v.on.vp };
+      const { x, y, W, H, step, rowPx, half, c, bars, bookW } = v, p = v.on.vp === true ? IND_VP : { ...IND_VP, ...v.on.vp };
       const g = Math.max(1, Math.ceil(2 / Math.max(rowPx, 0.01))), groups = new Map();
       for (const [t, col] of this.fp) {
         const cx = x(t), seen = cx != null && cx >= -half && cx <= W + half;
@@ -362,7 +444,7 @@ globalThis.OF = (() => {
       for (const key of keys) {
         const gr = groups.get(key), va = this.valueArea(gr.m, p.va);
         if (!va) continue;
-        const py = (r) => y((r + 0.5) * g * step), pocPrice = (va.poc + 0.5) * g * step;
+        const price = (r) => ((r + 0.5) * g - 0.5) * step, py = (r) => y(price(r)), pocPrice = price(va.poc);
         if (p.range === 'day' && p.naked && key !== keys.at(-1)) { // untouched since its day ended?
           const after = bars.filter((b) => b[0] > gr.t1);
           if (after.length && !after.some((b) => b[3] <= pocPrice && b[2] >= pocPrice)) {
@@ -375,7 +457,7 @@ globalThis.OF = (() => {
           }
         }
         let width, left, fromRight = p.range !== 'day';
-        if (fromRight) { width = W * p.width / 100; left = W - width; }
+        if (fromRight) { width = W * p.width / 100; left = W - bookW - width; }
         else { if (!(gr.x1 > 0 && gr.x0 < W)) continue; left = gr.x0; width = (gr.x1 - gr.x0) * p.width / 100; }
         let max = 0;
         for (const [, [s, b]] of gr.m) max = Math.max(max, p.kind === 'delta' ? Math.abs(b - s) : s + b);
@@ -388,16 +470,22 @@ globalThis.OF = (() => {
           else if (p.kind === 'vol') bar(0, width * (s + b) / max, c('vp', inVa ? 'va' : 'vol'));
           else { const ws = width * s / max; bar(0, ws, c('vp', 'down')); bar(ws, width * b / max, c('vp', 'up')); }
         }
+        if (p.hvn) for (const r of this.nodes(gr.m, p.hvnMin)) { // across the candles the profile is made of; the POC has its own line
+          const yy = py(r), x0 = Math.max(0, gr.x0), x1 = fromRight ? left + width : Math.min(W, gr.x1);
+          if (yy == null || yy < 0 || yy > H || Math.abs(yy - py(va.poc)) < 10) continue;
+          ux.fillStyle = `rgba(${c('vp', 'hvn')},.55)`; ux.fillRect(x0, yy - 0.5, x1 - x0, 1);
+          ux.textAlign = 'left'; label(ux, 'HVN', left + 4, yy - 7, `rgb(${c('vp', 'hvn')})`);
+        }
         const line = (r, col, w) => { const yy = py(r); if (yy == null) return; ux.fillStyle = col; ux.fillRect(left, yy - w / 2, width, w); return yy; };
         line(va.vah, `rgba(${c('vp', 'edge')},.8)`, 1); line(va.val, `rgba(${c('vp', 'edge')},.8)`, 1);
         const yp = line(va.poc, `rgb(${c('vp', 'poc')})`, 2);
         if (fromRight && yp != null) { ux.textAlign = 'left'; label(ux, 'POC', left + 4, yp - 8, `rgb(${c('vp', 'poc')})`); }
       }
     }
-    // Absorption: a busy candle (1.5 times the average volume on screen) where one side hit the market clearly harder
+    // Absorption: a busy candle (`heavy` times the average volume on screen) where one side hit the market clearly harder
     // (by a quarter of the candle's volume or more) and the price still closed against it: resting orders took it all.
     // Returns [x, price row, what that side traded in its busiest row, buying (true) or selling was absorbed].
-    absorbed({ x, W, half, bars }) {
+    absorbed({ x, W, half, bars }, heavy = 1.5) {
       const cols = [], out = []; let sum = 0;
       for (const [t, col] of this.fp) {
         const cx = x(t);
@@ -407,7 +495,7 @@ globalThis.OF = (() => {
       }
       for (const [t, cx, col, sell, buy] of cols) {
         const b = barAt(bars, t), d = buy - sell, side = d > 0 ? 1 : 0;
-        if (!b || sell + buy < sum / cols.length * 1.5 || Math.abs(d) < (sell + buy) * 0.25 || (d > 0 ? b[4] > b[1] : b[4] < b[1])) continue;
+        if (!b || sell + buy < sum / cols.length * heavy || Math.abs(d) < (sell + buy) * 0.25 || (d > 0 ? b[4] > b[1] : b[4] < b[1])) continue;
         let k = null, top = 0; for (const [row, v] of col) if (v[side] > top) { top = v[side]; k = row; }
         out.push([cx, k, top, d > 0]);
       }
@@ -442,18 +530,20 @@ globalThis.OF = (() => {
         ox.fillStyle = '#fff'; ox.fillText(s.k, cx, yy + 0.5);
       }
     }
-    // A capped bar at the price where the absorbed side traded the most, with what it traded there.
+    // A bubble at the price where the absorbed side traded the most, with what it traded there (in the coin); over the
+    // footprint's numbers only a ring, its number above.
     drawAbsorb(ox, v) {
-      const put = [];
+      const put = [], cells = v.on.fp && v.spacing >= 14, list = this.absorbed(v, v.on.absorb.heavy).sort((a, b) => b[2] - a[2]);
       ox.font = `600 10px ${FONT}`; ox.textAlign = 'center'; ox.textBaseline = 'middle';
-      for (const [cx, k, top, buying] of this.absorbed(v)) {
-        const yy = v.y(k * v.step), w = Math.max(v.half, 3) + 3, rgb = `rgb(${v.c('absorb', buying ? 'down' : 'up')})`; // buying absorbed = sellers held
+      for (const [cx, k, top, buying] of list) { // the biggest first
+        const yy = v.y(k * v.step), r = 9 + 13 * Math.sqrt(top / list[0][2]), col = v.c('absorb', buying ? 'down' : 'up'); // buying absorbed = sellers held
         if (yy == null || yy < 0 || yy > v.H) continue;
-        ox.fillStyle = 'rgba(15,15,15,.8)'; ox.fillRect(cx - w - 1, yy - 5.5, w * 2 + 2, 11);
-        ox.fillStyle = rgb; ox.fillRect(cx - w, yy - 1.5, w * 2, 3); ox.fillRect(cx - w, yy - 4.5, 2, 9); ox.fillRect(cx + w - 2, yy - 4.5, 2, 9);
-        const ty = yy + (buying ? -12 : 12);
-        if (put.some(([px, py]) => Math.abs(px - cx) < 34 && Math.abs(py - ty) < 12)) continue;
-        put.push([cx, ty]); label(ox, short(top), cx, ty, rgb);
+        ox.beginPath(); ox.arc(cx, yy, r, 0, Math.PI * 2);
+        if (!cells) { ox.fillStyle = `rgba(${col},.35)`; ox.fill(); }
+        ox.lineWidth = 1; ox.strokeStyle = `rgba(${col},.8)`; ox.stroke();
+        const ty = cells ? yy - r - 7 : yy;
+        if (put.some(([px, py]) => Math.abs(px - cx) < 30 && Math.abs(py - ty) < 12)) continue;
+        put.push([cx, ty]); label(ox, short(top), cx, ty, cells ? `rgb(${col})` : '#fff');
       }
     }
     // Marks of one candle on one side that would overlap (closer than 18 px) are one, as big as their sum.
@@ -497,5 +587,5 @@ globalThis.OF = (() => {
       for (const [text, tx, ty, col] of tags) label(ox, text, tx, ty, col);
     }
   }
-  return { Flow, short, rgb };
+  return { Flow, short, rgb, SIDE };
 })();
